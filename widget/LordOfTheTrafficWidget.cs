@@ -168,27 +168,27 @@ namespace LordOfTheTrafficWidget
                 _trayIcon.Icon = Drawing.SystemIcons.Shield;
             }
 
-            _trayIcon.Text = "Lord of the traffic вЂ” Р’РёРґР¶РµС‚";
+            _trayIcon.Text = "Lord of the traffic — Виджет";
             _trayIcon.Visible = true;
 
             var trayMenu = new WinForms.ContextMenuStrip();
 
-            _trayShowHideItem = new WinForms.ToolStripMenuItem("РЎРєСЂС‹С‚СЊ РІРёРґР¶РµС‚");
+            _trayShowHideItem = new WinForms.ToolStripMenuItem("Скрыть виджет");
             _trayShowHideItem.Click += (s, e) => _window.Dispatcher.BeginInvoke(new Action(ToggleWidgetVisibility));
 
-            var trayToggleVpn = new WinForms.ToolStripMenuItem("Р’РєР» / Р’С‹РєР» VPN");
+            var trayToggleVpn = new WinForms.ToolStripMenuItem("Вкл / Выкл VPN");
             trayToggleVpn.Click += (s, e) => _window.Dispatcher.BeginInvoke(new Action(ToggleVpn));
 
-            _trayTunItem = new WinForms.ToolStripMenuItem("Р РµР¶РёРј TUN (РІРµСЃСЊ РџРљ)") { CheckOnClick = false };
+            _trayTunItem = new WinForms.ToolStripMenuItem("Режим TUN (весь ПК)") { CheckOnClick = false };
             _trayTunItem.Click += (s, e) => _window.Dispatcher.BeginInvoke(new Action(ToggleTunMode));
 
-            _trayProxyItem = new WinForms.ToolStripMenuItem("РЎРёСЃС‚РµРјРЅС‹Р№ РїСЂРѕРєСЃРё") { CheckOnClick = false };
+            _trayProxyItem = new WinForms.ToolStripMenuItem("Системный прокси") { CheckOnClick = false };
             _trayProxyItem.Click += (s, e) => _window.Dispatcher.BeginInvoke(new Action(ToggleProxyMode));
 
-            var trayOpenApp = new WinForms.ToolStripMenuItem("РћС‚РєСЂС‹С‚СЊ Lord of the traffic");
+            var trayOpenApp = new WinForms.ToolStripMenuItem("Открыть Lord of the traffic");
             trayOpenApp.Click += (s, e) => LaunchMainApp();
 
-            var trayExit = new WinForms.ToolStripMenuItem("Р—Р°РєСЂС‹С‚СЊ РІРёРґР¶РµС‚");
+            var trayExit = new WinForms.ToolStripMenuItem("Закрыть виджет");
             trayExit.Click += (s, e) => _window.Dispatcher.BeginInvoke(new Action(() =>
             {
                 DisposeTrayIcon();
@@ -234,13 +234,13 @@ namespace LordOfTheTrafficWidget
             if (_window.IsVisible)
             {
                 _window.Hide();
-                if (_trayShowHideItem != null) _trayShowHideItem.Text = "РџРѕРєР°Р·Р°С‚СЊ РІРёРґР¶РµС‚";
+                if (_trayShowHideItem != null) _trayShowHideItem.Text = "Показать виджет";
             }
             else
             {
                 _window.Show();
                 _window.Activate();
-                if (_trayShowHideItem != null) _trayShowHideItem.Text = "РЎРєСЂС‹С‚СЊ РІРёРґР¶РµС‚";
+                if (_trayShowHideItem != null) _trayShowHideItem.Text = "Скрыть виджет";
             }
         }
 
@@ -256,7 +256,7 @@ namespace LordOfTheTrafficWidget
             _window.WindowState = WindowState.Normal;
             _window.Topmost = true;
             _window.Activate();
-            if (_trayShowHideItem != null) _trayShowHideItem.Text = "РЎРєСЂС‹С‚СЊ РІРёРґР¶РµС‚";
+            if (_trayShowHideItem != null) _trayShowHideItem.Text = "Скрыть виджет";
         }
 
         private static void HideWidget()
@@ -264,7 +264,7 @@ namespace LordOfTheTrafficWidget
             if (_window != null && _window.IsVisible)
             {
                 _window.Hide();
-                if (_trayShowHideItem != null) _trayShowHideItem.Text = "РџРѕРєР°Р·Р°С‚СЊ РІРёРґР¶РµС‚";
+                if (_trayShowHideItem != null) _trayShowHideItem.Text = "Показать виджет";
             }
         }
 
@@ -420,7 +420,7 @@ namespace LordOfTheTrafficWidget
                 Cursor = Cursors.Hand,
                 Child = new TextBlock
                 {
-                    Text = "вЂ”",
+                    Text = "—",
                     Foreground = Brushes.White,
                     FontSize = 10,
                     FontWeight = FontWeights.Bold,
@@ -489,25 +489,25 @@ namespace LordOfTheTrafficWidget
 
             // Right-click menu
             var menu = new ContextMenu();
-            var openItem = new MenuItem { Header = "РћС‚РєСЂС‹С‚СЊ Lord of the traffic" };
+            var openItem = new MenuItem { Header = "Открыть Lord of the traffic" };
             openItem.Click += (s, e) => LaunchMainApp();
 
-            _ctxTunItem = new MenuItem { Header = "Р РµР¶РёРј TUN (РІРµСЃСЊ РџРљ)", IsCheckable = true };
+            _ctxTunItem = new MenuItem { Header = "Режим TUN (весь ПК)", IsCheckable = true };
             _ctxTunItem.Click += (s, e) => ToggleTunMode();
 
-            _ctxProxyItem = new MenuItem { Header = "РЎРёСЃС‚РµРјРЅС‹Р№ РїСЂРѕРєСЃРё", IsCheckable = true };
+            _ctxProxyItem = new MenuItem { Header = "Системный прокси", IsCheckable = true };
             _ctxProxyItem.Click += (s, e) => ToggleProxyMode();
 
-            var hideItem = new MenuItem { Header = "РЎРєСЂС‹С‚СЊ РІРёРґР¶РµС‚ РІ С‚СЂРµР№" };
+            var hideItem = new MenuItem { Header = "Скрыть виджет в трей" };
             hideItem.Click += (s, e) => HideWidget();
 
-            var topmostItem = new MenuItem { Header = "РџРѕРІРµСЂС… РІСЃРµС… РѕРєРѕРЅ", IsCheckable = true, IsChecked = true };
+            var topmostItem = new MenuItem { Header = "Поверх всех окон", IsCheckable = true, IsChecked = true };
             topmostItem.Click += (s, e) => { win.Topmost = topmostItem.IsChecked; };
 
-            var resetPosItem = new MenuItem { Header = "Р’РµСЂРЅСѓС‚СЊ РІ РїСЂР°РІС‹Р№ РІРµСЂС…РЅРёР№ СѓРіРѕР»" };
+            var resetPosItem = new MenuItem { Header = "Вернуть в правый верхний угол" };
             resetPosItem.Click += (s, e) => PlaceTopRight(win);
 
-            var exitItem = new MenuItem { Header = "Р—Р°РєСЂС‹С‚СЊ РІРёРґР¶РµС‚" };
+            var exitItem = new MenuItem { Header = "Закрыть виджет" };
             exitItem.Click += (s, e) =>
             {
                 DisposeTrayIcon();
@@ -822,7 +822,7 @@ namespace LordOfTheTrafficWidget
             if (_isOn)
             {
                 var modeLabel = tunOn ? "TUN ON" : "PROXY ON";
-                var modeDesc = (tunOn && proxyOn) ? "TUN + РџСЂРѕРєСЃРё" : (tunOn ? "TUN (РІРµСЃСЊ РџРљ)" : "РЎРёСЃС‚РµРјРЅС‹Р№ РїСЂРѕРєСЃРё");
+                var modeDesc = (tunOn && proxyOn) ? "TUN + Прокси" : (tunOn ? "TUN (весь ПК)" : "Системный прокси");
 
                 _outerRing.Stroke = new LinearGradientBrush(
                     Color.FromRgb(52, 211, 153),
