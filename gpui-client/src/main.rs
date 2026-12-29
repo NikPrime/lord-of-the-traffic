@@ -456,10 +456,13 @@ struct DragState {
 struct FloatingWidgetView {
     shared: Arc<SharedState>,
     drag: DragState,
+    last_visual_on: bool,
+    ring_anim_id: usize,
 }
 
 impl FloatingWidgetView {
     fn new(shared: Arc<SharedState>) -> Self {
+        let initial_on = shared.is_connected();
         Self {
             shared,
             drag: DragState {
@@ -470,6 +473,8 @@ impl FloatingWidgetView {
                 start_cursor: (0, 0),
                 start_win: (0, 0),
             },
+            last_visual_on: initial_on,
+            ring_anim_id: 0,
         }
     }
 
@@ -614,28 +619,50 @@ impl Render for FloatingWidgetView {
         let proxy_on = self.shared.proxy_on.load(Ordering::Relaxed);
         let connected = tun_on || proxy_on;
         let pending = self.shared.connect_pending.load(Ordering::Relaxed);
+        let visual_on = if pending { !connected } else { connected };
+        if visual_on != self.last_visual_on {
+            self.last_visual_on = visual_on;
+            self.ring_anim_id = self.ring_anim_id.wrapping_add(1).max(1);
+        }
+        let anim_id = self.ring_anim_id;
 
-        let gold_bright = rgb(0xf5c84c);
-        let gold_dim = rgb(0x8a6d2b);
-        let status_label = if pending {
-            "..."
-        } else if tun_on {
-            "TUN ON"
-        } else if proxy_on {
-            "PROXY ON"
+        let gold_muted = rgb(0xb89c58);
+        let text_secondary = rgb(0x8a8780);
+        let mode = self.shared.mode();
+        let status_label = if visual_on {
+            if tun_on || (!connected && mode == ConnectionMode::Tun) {
+                "TUN ON"
+            } else {
+                "PROXY ON"
+            }
         } else {
             "VPN OFF"
         };
 
-        let ring_glow = BoxShadow {
-            color: if connected {
-                rgba(0xf5c84cbb).into()
-            } else {
-                rgba(0x8a6d2b30).into()
-            },
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(if connected { 20.0 } else { 8.0 }),
-            spread_radius: px(if connected { 2.0 } else { 0.0 }),
+        let on_overlay = div()
+            .absolute()
+            .inset_0()
+            .child(img("icons/ring_on.png").w(px(74.0)).h(px(74.0)));
+        let on_layer: AnyElement = if anim_id == 0 {
+            on_overlay
+                .opacity(if visual_on { 1.0 } else { 0.0 })
+                .into_any_element()
+        } else {
+            on_overlay
+                .with_animation(
+                    ("widget-ring-fade", anim_id),
+                    Animation::new(Duration::from_millis(180)),
+                    move |el, delta| {
+                        let eased = if delta < 0.5 {
+                            4.0 * delta * delta * delta
+                        } else {
+                            1.0 - (-2.0 * delta + 2.0).powi(3) / 2.0
+                        };
+                        let op = if visual_on { eased } else { 1.0 - eased };
+                        el.opacity(op)
+                    },
+                )
+                .into_any_element()
         };
 
         div()
@@ -649,18 +676,18 @@ impl Render for FloatingWidgetView {
                     .relative()
                     .size_full()
                     .rounded(px(22.0))
-                    .bg(rgba(0x0b0b0ef2))
+                    .bg(rgb(0x0b0b0e))
                     .border_1()
-                    .border_color(if connected {
-                        rgba(0xf5c84caa)
+                    .border_color(if visual_on {
+                        rgba(0xf5c84c33)
                     } else {
-                        rgba(0x8a6d2b55)
+                        rgba(0xffffff14)
                     })
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(6.0))
+                    .gap(px(2.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view, _, _, _| view.begin_drag(false)),
@@ -680,17 +707,17 @@ impl Render for FloatingWidgetView {
                             .absolute()
                             .top(px(4.0))
                             .right(px(5.0))
-                            .w(px(18.0))
-                            .h(px(18.0))
+                            .w(px(16.0))
+                            .h(px(16.0))
                             .rounded_full()
-                            .bg(rgba(0x262a3acc))
+                            .bg(rgba(0xffffff12))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_size(px(10.0))
+                            .text_size(px(9.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xe2e8f0))
+                            .text_color(text_secondary)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|view, _, window, cx| {
@@ -706,25 +733,15 @@ impl Render for FloatingWidgetView {
                     .child(
                         div()
                             .id("widget-power")
+                            .relative()
                             .mt(px(4.0))
-                            .w(px(56.0))
-                            .h(px(56.0))
+                            .w(px(74.0))
+                            .h(px(74.0))
                             .rounded_full()
-                            .bg(if connected { rgb(0xd97706) } else { rgb(0x171a24) })
-                            .border_3()
-                            .border_color(if connected { gold_bright } else { gold_dim })
-                            .shadow(vec![ring_glow])
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_size(px(26.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if connected {
-                                rgb(0xffffff)
-                            } else {
-                                rgb(0x9a7d38)
-                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|view, _, _, cx| {
@@ -732,35 +749,16 @@ impl Render for FloatingWidgetView {
                                     view.begin_drag(true);
                                 }),
                             )
-                            .child("⏻"),
+                            .child(img("icons/ring_off.png").w(px(74.0)).h(px(74.0)))
+                            .child(on_layer),
                     )
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(if connected {
-                                        gold_bright
-                                    } else {
-                                        rgb(0x64748b)
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(if connected {
-                                        gold_bright
-                                    } else {
-                                        rgb(0x94a3b8)
-                                    })
-                                    .child(status_label),
-                            ),
+                            .pb(px(3.0))
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if visual_on { gold_muted } else { text_secondary })
+                            .child(status_label),
                     ),
             )
     }
