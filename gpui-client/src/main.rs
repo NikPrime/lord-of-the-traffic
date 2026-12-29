@@ -1381,7 +1381,7 @@ impl Render for LordOfTheTrafficApp {
         let bg_color = if dark { rgb(0x0b0b0e) } else { rgb(0xf6f4ee) };
         let card_bg = if dark { rgb(0x131317) } else { rgb(0xffffff) };
         let card_elevated = if dark { rgb(0x232329) } else { rgb(0xffffff) };
-        let seg_track_bg = if dark { rgb(0x131317) } else { rgb(0xebe7dc) };
+        let seg_track_bg = if dark { rgb(0x131317) } else { rgb(0xe6e1d4) };
         let card_border = if dark { rgba(0xffffff12) } else { rgba(0x1a191714) };
         let divider_color = if dark { rgba(0xffffff0c) } else { rgba(0x1a191710) };
         let text_primary = if dark { rgb(0xf2efe9) } else { rgb(0x1f1d1a) };
@@ -2045,7 +2045,7 @@ impl Render for LordOfTheTrafficApp {
                 .px(px(14.0))
                 .py(px(11.0))
                 .bg(if is_selected {
-                    if dark { rgb(0x202027) } else { rgb(0xf4f0e4) }
+                    if dark { rgb(0x202027) } else { rgb(0xe8e2d2) }
                 } else {
                     rgba(0x00000000)
                 })
