@@ -13,7 +13,7 @@ if (-not (Test-Path $csc)) {
 $src = Join-Path $PSScriptRoot "..\widget\LordOfTheTrafficWidget.cs"
 $ico = Join-Path $PSScriptRoot "..\assets\lord-of-the-traffic.ico"
 
-& $csc /nologo /target:winexe /optimize+ `
+& $csc /nologo /target:winexe /optimize+ /codepage:65001 `
     /win32icon:"$ico" `
     /out:"$OutPath" `
     /reference:"$wpf\PresentationFramework.dll" `
