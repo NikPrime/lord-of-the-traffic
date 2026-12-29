@@ -1,47 +1,42 @@
 param(
     [string]$Version = "1.2.0",
-    [string]$AppDir = "$env:LOCALAPPDATA\Lord of the traffic",
-    [string]$OutExe = "$env:TEMP\Lord-of-the-Traffic-Setup-v1.2.0.exe"
+    [string]$OutDir = "$env:TEMP"
 )
 
 $repoDir = Split-Path $PSScriptRoot -Parent
-$stage = Join-Path $env:TEMP "LottSetupStage"
-$payloadZip = Join-Path $env:TEMP "payload.zip"
+$gpuiExe = "C:\Users\user\.gemini\antigravity\scratch\lord-of-the-traffic-gpui\target\release\lord-of-the-traffic-gpui.exe"
+$vergeBase = "C:\Users\user\Documents\Codex\2026-12-26\hitdefy-v2-rayn\work\verge-source\clash-verge-rev-clash-verge-rev-4e26cac"
 
-Remove-Item $stage, $payloadZip, $OutExe -Recurse -Force -ErrorAction SilentlyContinue
+$iscc = @(
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    "C:\Program Files\Inno Setup 6\ISCC.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+if (-not $iscc) {
+    Write-Error "Inno Setup 6 (ISCC.exe) not found."
+    exit 1
+}
+
+$stage = Join-Path $env:TEMP "LottInnoStage"
+Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$stage\resources", "$stage\config" | Out-Null
 
-# Copy ONLY clean binaries & configs (NEVER user profiles or keys)
-Copy-Item "$AppDir\Lord of the traffic.exe" "$stage\" -Force
-Copy-Item "$AppDir\verge-mihomo.exe" "$stage\" -Force
-Copy-Item "$AppDir\lord-of-the-traffic.ico" "$stage\" -Force
-Copy-Item "$AppDir\resources\*" "$stage\resources\" -Force
+# Stage ONLY clean binaries & configs (zero user profiles or keys)
+Copy-Item $gpuiExe "$stage\Lord of the traffic.exe" -Force
+Copy-Item "$vergeBase\target\release\verge-mihomo.exe" "$stage\verge-mihomo.exe" -Force
+Copy-Item "$repoDir\assets\lord-of-the-traffic.ico" "$stage\lord-of-the-traffic.ico" -Force
+Copy-Item "$vergeBase\src-tauri\resources\*" "$stage\resources\" -Force
 Copy-Item "$repoDir\config\*" "$stage\config\" -Force
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $payloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+& $iscc /Q "/DStageDir=$stage" "/DOutDir=$OutDir" "$repoDir\installer\lord-of-the-traffic.iss"
+$code = $LASTEXITCODE
+Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 
-$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$wpf = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
-
-& $csc /nologo /target:winexe /optimize+ /codepage:65001 `
-    /win32icon:"$repoDir\assets\lord-of-the-traffic.ico" `
-    /resource:"$payloadZip,payload.zip" `
-    /out:"$OutExe" `
-    /reference:"$wpf\PresentationFramework.dll" `
-    /reference:"$wpf\PresentationCore.dll" `
-    /reference:"$wpf\WindowsBase.dll" `
-    /reference:System.Xaml.dll `
-    /reference:System.IO.Compression.dll `
-    /reference:System.IO.Compression.FileSystem.dll `
-    /reference:Microsoft.CSharp.dll `
-    "$repoDir\installer\Setup.cs"
-
-Remove-Item $stage, $payloadZip -Recurse -Force -ErrorAction SilentlyContinue
-
-if ($LASTEXITCODE -eq 0) {
-    $info = Get-Item $OutExe
-    Write-Host ("Built 1-click installer: " + $info.FullName + " (" + [math]::Round($info.Length/1MB, 2) + " MB)") -ForegroundColor Green
+if ($code -eq 0) {
+    $outFile = Join-Path $OutDir "Lord-of-the-Traffic-Setup-v$Version.exe"
+    $info = Get-Item $outFile
+    Write-Host ("Built Inno Setup installer: " + $info.FullName + " (" + [math]::Round($info.Length/1MB, 2) + " MB)") -ForegroundColor Green
 } else {
-    exit $LASTEXITCODE
+    exit $code
 }
