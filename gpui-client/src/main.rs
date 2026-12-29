@@ -16,6 +16,8 @@ const REFRESH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 const CHECK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>"#;
 const RING_ON_PNG: &[u8] = include_bytes!("../assets/ring_on.png");
 const RING_OFF_PNG: &[u8] = include_bytes!("../assets/ring_off.png");
+const RING_LIGHT_ON_PNG: &[u8] = include_bytes!("../assets/ring_light_on.png");
+const RING_LIGHT_OFF_PNG: &[u8] = include_bytes!("../assets/ring_light_off.png");
 
 struct EmbeddedAssets;
 
@@ -26,6 +28,8 @@ impl AssetSource for EmbeddedAssets {
             "icons/check.svg" => Ok(Some(Cow::Borrowed(CHECK_SVG))),
             "icons/ring_on.png" => Ok(Some(Cow::Borrowed(RING_ON_PNG))),
             "icons/ring_off.png" => Ok(Some(Cow::Borrowed(RING_OFF_PNG))),
+            "icons/ring_light_on.png" => Ok(Some(Cow::Borrowed(RING_LIGHT_ON_PNG))),
+            "icons/ring_light_off.png" => Ok(Some(Cow::Borrowed(RING_LIGHT_OFF_PNG))),
             _ => Ok(None),
         }
     }
@@ -36,6 +40,8 @@ impl AssetSource for EmbeddedAssets {
             "icons/check.svg".into(),
             "icons/ring_on.png".into(),
             "icons/ring_off.png".into(),
+            "icons/ring_light_on.png".into(),
+            "icons/ring_light_off.png".into(),
         ])
     }
 }
@@ -292,8 +298,8 @@ fn apply_main_window_chrome(dark: bool) {
     }
     let hwnd = raw as HWND;
     let use_dark: u32 = if dark { 1 } else { 0 };
-    // COLORREF is 0x00BBGGRR: #0b0b0e -> 0x000e0b0b, #f4f3ee -> 0x00eef3f4
-    let caption_color: u32 = if dark { 0x000e0b0b } else { 0x00eef3f4 };
+    // COLORREF is 0x00BBGGRR: #0b0b0e -> 0x000e0b0b, #f6f4ee -> 0x00eef4f6
+    let caption_color: u32 = if dark { 0x000e0b0b } else { 0x00eef4f6 };
     let text_color: u32 = if dark { 0x00e6eff3 } else { 0x0017191a };
     unsafe {
         DwmSetWindowAttribute(
@@ -1371,17 +1377,18 @@ impl Render for LordOfTheTrafficApp {
         let widget_on = self.shared.widget_visible.load(Ordering::Relaxed);
         let search_focused = self.search_focus.is_focused(window);
 
-        // Mordor / One Ring (dark) & Minas Tirith (light) — 1:1 with concept
-        let bg_color = if dark { rgb(0x0b0b0e) } else { rgb(0xf4f3ee) };
+        // Mordor / One Ring (dark) & Minas Tirith / Marble & Gold (light)
+        let bg_color = if dark { rgb(0x0b0b0e) } else { rgb(0xf6f4ee) };
         let card_bg = if dark { rgb(0x131317) } else { rgb(0xffffff) };
-        let card_elevated = if dark { rgb(0x232329) } else { rgb(0xeae6dc) };
-        let card_border = if dark { rgba(0xffffff12) } else { rgba(0x1a191716) };
+        let card_elevated = if dark { rgb(0x232329) } else { rgb(0xffffff) };
+        let seg_track_bg = if dark { rgb(0x131317) } else { rgb(0xebe7dc) };
+        let card_border = if dark { rgba(0xffffff12) } else { rgba(0x1a191714) };
         let divider_color = if dark { rgba(0xffffff0c) } else { rgba(0x1a191710) };
-        let text_primary = if dark { rgb(0xf2efe9) } else { rgb(0x1a1917) };
-        let text_secondary = if dark { rgb(0x8a8780) } else { rgb(0x6b655a) };
-        let gold = if dark { rgb(0xf5c84c) } else { rgb(0xc49222) };
-        let gold_muted = if dark { rgb(0xb89c58) } else { rgb(0x8f6b1b) };
-        let gold_soft_bg = if dark { rgba(0xf5c84c18) } else { rgba(0xc9972c1a) };
+        let text_primary = if dark { rgb(0xf2efe9) } else { rgb(0x1f1d1a) };
+        let text_secondary = if dark { rgb(0x8a8780) } else { rgb(0x756f63) };
+        let gold = if dark { rgb(0xf5c84c) } else { rgb(0xb8861e) };
+        let gold_muted = if dark { rgb(0xb89c58) } else { rgb(0x9a7524) };
+        let gold_soft_bg = if dark { rgba(0xf5c84c18) } else { rgba(0xc9972c18) };
         let gold_soft_border = if dark { rgba(0xf5c84c55) } else { rgba(0xb8861e55) };
 
         let down_bps = self.shared.traffic.down.load(Ordering::Relaxed);
@@ -1698,11 +1705,21 @@ impl Render for LordOfTheTrafficApp {
                 .child(panel.child(plist));
         }
 
-        // Hero Connect Section — Solar Eclipse #6 (1:1 high-res ON/OFF with smooth 360ms crossfade)
+        // Hero Connect Section — Solar Eclipse #6 (dark) / Minas Tirith #1 (light) with smooth 180ms crossfade
+        let ring_off_path = if dark {
+            "icons/ring_off.png"
+        } else {
+            "icons/ring_light_off.png"
+        };
+        let ring_on_path = if dark {
+            "icons/ring_on.png"
+        } else {
+            "icons/ring_light_on.png"
+        };
         let on_overlay = div()
             .absolute()
             .inset_0()
-            .child(img("icons/ring_on.png").w(px(184.0)).h(px(184.0)));
+            .child(img(ring_on_path).w(px(184.0)).h(px(184.0)));
         let on_layer: AnyElement = if anim_id == 0 {
             on_overlay
                 .opacity(if visual_on { 1.0 } else { 0.0 })
@@ -1711,7 +1728,7 @@ impl Render for LordOfTheTrafficApp {
             on_overlay
                 .with_animation(
                     ("ring-fade", anim_id),
-                    Animation::new(Duration::from_millis(360)),
+                    Animation::new(Duration::from_millis(180)),
                     move |el, delta| {
                         let eased = if delta < 0.5 {
                             4.0 * delta * delta * delta
@@ -1748,7 +1765,7 @@ impl Render for LordOfTheTrafficApp {
                         MouseButton::Left,
                         cx.listener(|app, _, _, cx| app.toggle_connection(cx)),
                     )
-                    .child(img("icons/ring_off.png").w(px(184.0)).h(px(184.0)))
+                    .child(img(ring_off_path).w(px(184.0)).h(px(184.0)))
                     .child(on_layer),
             )
             .child(
@@ -1775,14 +1792,14 @@ impl Render for LordOfTheTrafficApp {
                     ),
             )
             .child(
-                // Full-width forged-iron segmented Proxy / TUN pill (Proxy left, TUN right)
+                // Full-width segmented Proxy / TUN pill (Proxy left, TUN right)
                 div()
                     .w_full()
                     .flex()
                     .items_center()
                     .p(px(3.0))
                     .rounded(px(11.0))
-                    .bg(card_bg)
+                    .bg(seg_track_bg)
                     .border_1()
                     .border_color(card_border)
                     .gap(px(3.0))
@@ -2028,12 +2045,9 @@ impl Render for LordOfTheTrafficApp {
                 .px(px(14.0))
                 .py(px(11.0))
                 .bg(if is_selected {
-                    if dark { rgba(0xf5c84c18) } else { rgba(0xc9972c1a) }
+                    if dark { rgb(0x202027) } else { rgb(0xf4f0e4) }
                 } else {
                     rgba(0x00000000)
-                })
-                .when(is_selected, |el| {
-                    el.border_l_2().border_color(gold)
                 })
                 .when(idx + 1 < total_servers, |el| {
                     el.border_b_1().border_color(divider_color)
@@ -2065,7 +2079,11 @@ impl Render for LordOfTheTrafficApp {
                                 } else {
                                     FontWeight::NORMAL
                                 })
-                                .text_color(if is_selected { gold } else { text_primary })
+                                .text_color(if is_selected {
+                                    if dark { rgb(0xffffff) } else { rgb(0x1a1814) }
+                                } else {
+                                    text_primary
+                                })
                                 .child(SharedString::from(srv_clean_name)),
                         ),
                 )
@@ -2080,7 +2098,7 @@ impl Render for LordOfTheTrafficApp {
                                 svg()
                                     .path("icons/check.svg")
                                     .size(px(16.0))
-                                    .text_color(gold),
+                                    .text_color(if dark { rgb(0xd8d5ce) } else { gold }),
                             )
                         })
                         .child(
