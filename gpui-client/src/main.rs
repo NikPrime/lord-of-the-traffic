@@ -233,7 +233,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tray::{remove_tray_icon, spawn_tray, update_status_icons, TrayCommand};
+use tray::{
+    init_dynamic_taskbar_app_id, remove_tray_icon, spawn_tray, update_status_icons, TrayCommand,
+};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
@@ -565,7 +567,7 @@ impl Render for FloatingWidgetView {
         let connected = tun_on || proxy_on;
         let pending = self.shared.connect_pending.load(Ordering::Relaxed);
 
-        let gold_bright = rgb(0xfbbf24);
+        let gold_bright = rgb(0xf5c84c);
         let gold_dim = rgb(0x8a6d2b);
         let status_label = if pending {
             "..."
@@ -579,12 +581,12 @@ impl Render for FloatingWidgetView {
 
         let ring_glow = BoxShadow {
             color: if connected {
-                rgba(0xf59e0bbb).into()
+                rgba(0xf5c84cbb).into()
             } else {
                 rgba(0x8a6d2b30).into()
             },
             offset: point(px(0.0), px(0.0)),
-            blur_radius: px(if connected { 18.0 } else { 8.0 }),
+            blur_radius: px(if connected { 20.0 } else { 8.0 }),
             spread_radius: px(if connected { 2.0 } else { 0.0 }),
         };
 
@@ -599,10 +601,10 @@ impl Render for FloatingWidgetView {
                     .relative()
                     .size_full()
                     .rounded(px(22.0))
-                    .bg(rgba(0x0f1118eb))
+                    .bg(rgba(0x0b0b0ef2))
                     .border_1()
                     .border_color(if connected {
-                        rgba(0xfbbf24aa)
+                        rgba(0xf5c84caa)
                     } else {
                         rgba(0x8a6d2b55)
                     })
@@ -955,7 +957,6 @@ impl LordOfTheTrafficApp {
         cx.refresh_windows();
 
         let shared = self.shared.clone();
-        let shared_ui = self.shared.clone();
         let disconnect = shared.is_connected();
         let mode = shared.mode();
         let auto_best = self.auto_best;
@@ -1304,28 +1305,30 @@ impl Render for LordOfTheTrafficApp {
         let widget_on = self.shared.widget_visible.load(Ordering::Relaxed);
         let search_focused = self.search_focus.is_focused(window);
 
-        let bg_color = if dark { rgb(0x0f1117) } else { rgb(0xf5f7fa) };
-        let card_bg = if dark { rgba(0xffffff0a) } else { rgb(0xffffff) };
-        let card_border = if dark { rgba(0xffffff14) } else { rgba(0x0f172a14) };
-        let text_primary = if dark { rgb(0xe2e8f0) } else { rgb(0x0f172a) };
-        let text_secondary = if dark { rgb(0x94a3b8) } else { rgb(0x64748b) };
-        let emerald = rgb(0x10b981);
-        let indigo = rgb(0x6366f1);
+        // Mordor / One Ring (dark) & Minas Tirith (light) palette
+        let bg_color = if dark { rgb(0x0b0b0e) } else { rgb(0xf4f3ee) };
+        let card_bg = if dark { rgb(0x141418) } else { rgb(0xffffff) };
+        let card_border = if dark { rgba(0xf5c84c1c) } else { rgba(0x8a6d2b28) };
+        let text_primary = if dark { rgb(0xf3efe6) } else { rgb(0x1a1917) };
+        let text_secondary = if dark { rgb(0x8e897e) } else { rgb(0x6b655a) };
+        let gold = if dark { rgb(0xf5c84c) } else { rgb(0xb8861e) };
+        let gold_soft_bg = if dark { rgba(0xf5c84c1f) } else { rgba(0xc9972c1f) };
+        let gold_soft_border = if dark { rgba(0xf5c84c77) } else { rgba(0xb8861e77) };
 
         let down_bps = self.shared.traffic.down.load(Ordering::Relaxed);
         let up_bps = self.shared.traffic.up.load(Ordering::Relaxed);
         let testing_all = *self.shared.testing_all.lock().unwrap();
         let servers = self.filtered_sorted_servers();
 
-        let power_bg = if connected {
-            rgb(0xd97706)
-        } else if dark {
-            rgb(0x171a24)
+        let power_bg = if dark {
+            if connected { rgb(0x14120b) } else { rgb(0x111115) }
+        } else if connected {
+            rgb(0xfffaf0)
         } else {
             rgb(0xffffff)
         };
         let power_border = if connected {
-            rgb(0xfbbf24)
+            if dark { rgb(0xf5c84c) } else { rgb(0xc9972c) }
         } else if dark {
             rgba(0x8a6d2b88)
         } else {
@@ -1334,28 +1337,28 @@ impl Render for LordOfTheTrafficApp {
         let power_shadows = if connected {
             vec![
                 BoxShadow {
-                    color: rgba(0xfbbf24bb).into(),
+                    color: rgba(0xf5c84ccc).into(),
                     offset: point(px(0.0), px(0.0)),
                     blur_radius: px(28.0),
-                    spread_radius: px(6.0),
+                    spread_radius: px(4.0),
                 },
                 BoxShadow {
-                    color: rgba(0xd9770660).into(),
+                    color: rgba(0xd9770666).into(),
                     offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(68.0),
-                    spread_radius: px(16.0),
+                    blur_radius: px(64.0),
+                    spread_radius: px(12.0),
                 },
             ]
         } else {
             vec![
                 BoxShadow {
-                    color: rgba(0x8a6d2b33).into(),
+                    color: rgba(0x8a6d2b30).into(),
                     offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(24.0),
-                    spread_radius: px(2.0),
+                    blur_radius: px(22.0),
+                    spread_radius: px(1.0),
                 },
                 BoxShadow {
-                    color: rgba(0x00000066).into(),
+                    color: rgba(0x00000077).into(),
                     offset: point(px(0.0), px(12.0)),
                     blur_radius: px(28.0),
                     spread_radius: px(0.0),
@@ -1389,14 +1392,16 @@ impl Render for LordOfTheTrafficApp {
                             .w(px(34.0))
                             .h(px(34.0))
                             .rounded(px(10.0))
-                            .bg(if connected { emerald } else { indigo })
+                            .bg(if dark { rgb(0x141418) } else { rgb(0xffffff) })
+                            .border_2()
+                            .border_color(if connected { gold } else { rgba(0x8a6d2b88) })
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(0xffffff))
-                            .text_size(px(17.0))
+                            .text_color(if connected { gold } else { text_secondary })
+                            .text_size(px(16.0))
                             .font_weight(FontWeight::BOLD)
-                            .child("⚡"),
+                            .child("⏻"),
                     )
                     .child(
                         div()
@@ -1429,18 +1434,22 @@ impl Render for LordOfTheTrafficApp {
                             .h(px(32.0))
                             .rounded(px(10.0))
                             .bg(if self.configs_open {
-                                rgba(0x6366f130)
+                                gold_soft_bg
                             } else {
                                 card_bg
                             })
                             .border_1()
-                            .border_color(if self.configs_open { indigo } else { card_border })
+                            .border_color(if self.configs_open {
+                                gold_soft_border
+                            } else {
+                                card_border
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .text_color(if self.configs_open {
-                                text_primary
+                                gold
                             } else {
                                 text_secondary
                             })
@@ -1465,14 +1474,10 @@ impl Render for LordOfTheTrafficApp {
                             .px(px(10.0))
                             .h(px(32.0))
                             .rounded(px(10.0))
-                            .bg(if widget_on {
-                                rgba(0x10b98124)
-                            } else {
-                                card_bg
-                            })
+                            .bg(if widget_on { gold_soft_bg } else { card_bg })
                             .border_1()
                             .border_color(if widget_on {
-                                rgba(0x10b98188)
+                                gold_soft_border
                             } else {
                                 card_border
                             })
@@ -1480,7 +1485,7 @@ impl Render for LordOfTheTrafficApp {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(if widget_on { emerald } else { text_secondary })
+                            .text_color(if widget_on { gold } else { text_secondary })
                             .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .on_mouse_down(
@@ -1502,7 +1507,7 @@ impl Render for LordOfTheTrafficApp {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(text_primary)
+                            .text_color(gold)
                             .text_size(px(14.0))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -1537,16 +1542,16 @@ impl Render for LordOfTheTrafficApp {
                                 .flex_1()
                                 .py(px(9.0))
                                 .rounded(px(10.0))
-                                .bg(rgba(0x10b98124))
+                                .bg(gold_soft_bg)
                                 .border_1()
-                                .border_color(rgba(0x10b98188))
+                                .border_color(gold_soft_border)
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(emerald)
+                                .text_color(gold)
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|app, _, _, cx| app.import_from_clipboard(cx)),
@@ -1595,7 +1600,7 @@ impl Render for LordOfTheTrafficApp {
                         .px(px(12.0))
                         .py(px(8.0))
                         .rounded(px(10.0))
-                        .bg(rgba(0x6366f122))
+                        .bg(gold_soft_bg)
                         .text_size(px(12.0))
                         .text_color(text_primary)
                         .child(SharedString::from(msg.clone())),
@@ -1620,9 +1625,9 @@ impl Render for LordOfTheTrafficApp {
                         .px(px(14.0))
                         .py(px(11.0))
                         .rounded(px(12.0))
-                        .bg(if active { rgba(0x10b98122) } else { card_bg })
+                        .bg(if active { gold_soft_bg } else { card_bg })
                         .border_1()
-                        .border_color(if active { rgba(0x10b98188) } else { card_border })
+                        .border_color(if active { gold_soft_border } else { card_border })
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1644,7 +1649,7 @@ impl Render for LordOfTheTrafficApp {
                                     div()
                                         .text_size(px(13.0))
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(if active { emerald } else { text_primary })
+                                        .text_color(if active { gold } else { text_primary })
                                         .child(SharedString::from(p.name)),
                                 )
                                 .child(
@@ -1663,7 +1668,7 @@ impl Render for LordOfTheTrafficApp {
                                     div()
                                         .text_size(px(11.0))
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(if active { emerald } else { text_secondary })
+                                        .text_color(if active { gold } else { text_secondary })
                                         .child(if active { "Активен" } else { "Выбрать" }),
                                 )
                                 .child(
@@ -1717,7 +1722,7 @@ impl Render for LordOfTheTrafficApp {
                     .h(px(164.0))
                     .rounded_full()
                     .bg(power_bg)
-                    .border_3()
+                    .border_4()
                     .border_color(power_border)
                     .shadow(power_shadows)
                     .flex()
@@ -1735,18 +1740,14 @@ impl Render for LordOfTheTrafficApp {
                         div()
                             .text_size(px(54.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(if connected { rgb(0xffffff) } else { text_primary })
+                            .text_color(if connected { gold } else { rgb(0x8a6d2b) })
                             .child("⏻"),
                     )
                     .child(
                         div()
                             .text_size(px(11.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(if connected {
-                                rgba(0xffffffea)
-                            } else {
-                                text_secondary
-                            })
+                            .text_color(if connected { gold } else { text_secondary })
                             .child(status_label),
                     ),
             )
@@ -1762,7 +1763,7 @@ impl Render for LordOfTheTrafficApp {
                         div()
                             .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if connected { emerald } else { text_secondary })
+                            .text_color(if connected { gold } else { text_secondary })
                             .child(SharedString::from(if cur_clean.is_empty() {
                                 "Выберите сервер ниже".to_string()
                             } else {
@@ -1815,12 +1816,12 @@ impl Render for LordOfTheTrafficApp {
                                     .rounded(px(9.0))
                                     .cursor_pointer()
                                     .bg(if preferred_mode == ConnectionMode::Proxy {
-                                        rgba(0x10b98133)
+                                        gold_soft_bg
                                     } else {
                                         rgba(0x00000000)
                                     })
                                     .text_color(if preferred_mode == ConnectionMode::Proxy {
-                                        emerald
+                                        gold
                                     } else {
                                         text_secondary
                                     })
@@ -1842,12 +1843,12 @@ impl Render for LordOfTheTrafficApp {
                                     .rounded(px(9.0))
                                     .cursor_pointer()
                                     .bg(if preferred_mode == ConnectionMode::Tun {
-                                        rgba(0x10b98133)
+                                        gold_soft_bg
                                     } else {
                                         rgba(0x00000000)
                                     })
                                     .text_color(if preferred_mode == ConnectionMode::Tun {
-                                        emerald
+                                        gold
                                     } else {
                                         text_secondary
                                     })
@@ -1869,22 +1870,14 @@ impl Render for LordOfTheTrafficApp {
                             .py(px(8.0))
                             .rounded(px(12.0))
                             .cursor_pointer()
-                            .bg(if self.auto_best {
-                                rgba(0x10b98128)
-                            } else {
-                                card_bg
-                            })
+                            .bg(if self.auto_best { gold_soft_bg } else { card_bg })
                             .border_1()
                             .border_color(if self.auto_best {
-                                rgba(0x10b98188)
+                                gold_soft_border
                             } else {
                                 card_border
                             })
-                            .text_color(if self.auto_best {
-                                emerald
-                            } else {
-                                text_secondary
-                            })
+                            .text_color(if self.auto_best { gold } else { text_secondary })
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .on_mouse_down(
@@ -1918,7 +1911,7 @@ impl Render for LordOfTheTrafficApp {
                     .rounded(px(10.0))
                     .bg(card_bg)
                     .border_1()
-                    .border_color(if search_focused { emerald } else { card_border })
+                    .border_color(if search_focused { gold } else { card_border })
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2054,14 +2047,10 @@ impl Render for LordOfTheTrafficApp {
                 .px(px(14.0))
                 .py(px(10.0))
                 .rounded(px(12.0))
-                .bg(if is_selected {
-                    rgba(0x10b98122)
-                } else {
-                    card_bg
-                })
+                .bg(if is_selected { gold_soft_bg } else { card_bg })
                 .border_1()
                 .border_color(if is_selected {
-                    rgba(0x10b9818c)
+                    gold_soft_border
                 } else {
                     card_border
                 })
@@ -2089,11 +2078,11 @@ impl Render for LordOfTheTrafficApp {
                                 .h(px(10.0))
                                 .rounded_full()
                                 .bg(if is_selected {
-                                    emerald
+                                    gold
                                 } else if dark {
-                                    rgba(0xffffff33)
+                                    rgba(0xf3efe633)
                                 } else {
-                                    rgba(0x0f172a33)
+                                    rgba(0x1a191733)
                                 }),
                         )
                         .when_some(srv_flag, |el, iso| el.child(render_flag(&iso)))
@@ -2110,7 +2099,7 @@ impl Render for LordOfTheTrafficApp {
                                         } else {
                                             FontWeight::MEDIUM
                                         })
-                                        .text_color(if is_selected { emerald } else { text_primary })
+                                        .text_color(if is_selected { gold } else { text_primary })
                                         .child(SharedString::from(srv_clean_name)),
                                 )
                                 .child(
@@ -2161,6 +2150,7 @@ impl Render for LordOfTheTrafficApp {
 }
 
 fn main() {
+    init_dynamic_taskbar_app_id();
     Application::new().with_assets(EmbeddedAssets).run(|cx: &mut App| {
         let settings = load_settings();
         let traffic = TrafficStats::new();

@@ -8,8 +8,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    SetCurrentProcessExplicitAppUserModelID, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -36,75 +36,39 @@ pub enum TrayCommand {
 
 static TRAY_TX: OnceLock<Sender<TrayCommand>> = OnceLock::new();
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
-static ICON_GOLD_ON: AtomicIsize = AtomicIsize::new(0);
-static ICON_GOLD_OFF: AtomicIsize = AtomicIsize::new(0);
+static ICON_BIG_ON: AtomicIsize = AtomicIsize::new(0);
+static ICON_BIG_OFF: AtomicIsize = AtomicIsize::new(0);
+static ICON_SMALL_ON: AtomicIsize = AtomicIsize::new(0);
+static ICON_SMALL_OFF: AtomicIsize = AtomicIsize::new(0);
+
+const ICON_ON_64: &[u8] = include_bytes!("../assets/icon_on_64.bgra");
+const ICON_OFF_64: &[u8] = include_bytes!("../assets/icon_off_64.bgra");
+const ICON_ON_32: &[u8] = include_bytes!("../assets/icon_on_32.bgra");
+const ICON_OFF_32: &[u8] = include_bytes!("../assets/icon_off_32.bgra");
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Renders a crisp 32x32 ARGB ring HICON: bright glowing gold when ON, dimmed muted gold when OFF.
-fn create_ring_icon(glowing: bool) -> HICON {
-    const SIZE: i32 = 32;
-    let mut pixels = vec![0u32; (SIZE * SIZE) as usize];
-    let cx = 15.5f32;
-    let cy = 15.5f32;
+pub fn init_dynamic_taskbar_app_id() {
+    unsafe {
+        let id = to_wide("NikPrime.LordOfTheTraffic.Live");
+        let _ = SetCurrentProcessExplicitAppUserModelID(id.as_ptr());
+    }
+}
 
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = x as f32 - cx;
-            let dy = y as f32 - cy;
-            let r = (dx * dx + dy * dy).sqrt();
-
-            let (a, red, grn, blu) = if r <= 15.2 {
-                // Dark obsidian circular backdrop
-                let mut a = if r > 14.2 { ((15.2 - r) * 255.0).clamp(0.0, 255.0) } else { 255.0 };
-                let mut red = 15.0f32;
-                let mut grn = 17.0f32;
-                let mut blu = 24.0f32;
-
-                // Soft golden halo when connected
-                if glowing && r < 14.5 {
-                    let g = (1.0 - (r - 9.8).abs() / 6.5).clamp(0.0, 1.0);
-                    red += g * 190.0;
-                    grn += g * 135.0;
-                    blu += g * 15.0;
-                }
-
-                // Ring band (r in 7.2..12.8)
-                let ring_dist = (r - 10.0).abs();
-                if ring_dist < 2.9 {
-                    let t = (1.0 - (ring_dist - 1.6).max(0.0) / 1.3).clamp(0.0, 1.0);
-                    let (rr, rg, rb) = if glowing {
-                        (255.0, 215.0, 48.0) // vivid luminous gold
-                    } else {
-                        (96.0, 82.0, 46.0) // clearly dimmed gold when OFF
-                    };
-                    red = red * (1.0 - t) + rr * t;
-                    grn = grn * (1.0 - t) + rg * t;
-                    blu = blu * (1.0 - t) + rb * t;
-                    a = 255.0;
-                }
-
-                (a as u8, red.min(255.0) as u8, grn.min(255.0) as u8, blu.min(255.0) as u8)
-            } else {
-                (0, 0, 0, 0)
-            };
-
-            // Premultiplied BGRA for 32-bit DIB
-            let af = a as f32 / 255.0;
-            let pr = (red as f32 * af) as u32;
-            let pg = (grn as f32 * af) as u32;
-            let pb = (blu as f32 * af) as u32;
-            pixels[(y * SIZE + x) as usize] = ((a as u32) << 24) | (pr << 16) | (pg << 8) | pb;
-        }
+/// Builds a crisp premultiplied-BGRA HICON directly from embedded high-res artwork.
+fn create_hicon_from_bgra(bgra: &[u8], size: i32) -> HICON {
+    let expected = (size * size * 4) as usize;
+    if bgra.len() != expected {
+        return std::ptr::null_mut();
     }
 
     unsafe {
         let mut bi: BITMAPINFO = std::mem::zeroed();
         bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bi.bmiHeader.biWidth = SIZE;
-        bi.bmiHeader.biHeight = -SIZE; // top-down
+        bi.bmiHeader.biWidth = size;
+        bi.bmiHeader.biHeight = -size; // top-down
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
@@ -121,10 +85,10 @@ fn create_ring_icon(glowing: bool) -> HICON {
         if hbm_color.is_null() || bits.is_null() {
             return std::ptr::null_mut();
         }
-        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
 
-        let mask = vec![0u8; ((SIZE * SIZE) / 8) as usize];
-        let hbm_mask = CreateBitmap(SIZE, SIZE, 1, 1, mask.as_ptr() as *const _);
+        let mask = vec![0u8; ((size * size) / 8) as usize];
+        let hbm_mask = CreateBitmap(size, size, 1, 1, mask.as_ptr() as *const _);
 
         let ii = ICONINFO {
             fIcon: 1,
@@ -141,32 +105,43 @@ fn create_ring_icon(glowing: bool) -> HICON {
 }
 
 fn ensure_icons() {
-    if ICON_GOLD_ON.load(Ordering::Relaxed) == 0 {
-        ICON_GOLD_ON.store(create_ring_icon(true) as isize, Ordering::Relaxed);
+    if ICON_BIG_ON.load(Ordering::Relaxed) == 0 {
+        ICON_BIG_ON.store(create_hicon_from_bgra(ICON_ON_64, 64) as isize, Ordering::Relaxed);
     }
-    if ICON_GOLD_OFF.load(Ordering::Relaxed) == 0 {
-        ICON_GOLD_OFF.store(create_ring_icon(false) as isize, Ordering::Relaxed);
+    if ICON_BIG_OFF.load(Ordering::Relaxed) == 0 {
+        ICON_BIG_OFF.store(create_hicon_from_bgra(ICON_OFF_64, 64) as isize, Ordering::Relaxed);
+    }
+    if ICON_SMALL_ON.load(Ordering::Relaxed) == 0 {
+        ICON_SMALL_ON.store(create_hicon_from_bgra(ICON_ON_32, 32) as isize, Ordering::Relaxed);
+    }
+    if ICON_SMALL_OFF.load(Ordering::Relaxed) == 0 {
+        ICON_SMALL_OFF.store(create_hicon_from_bgra(ICON_OFF_32, 32) as isize, Ordering::Relaxed);
     }
 }
 
-/// Updates System Tray icon and unpinned Taskbar icon to bright gold (ON) or dimmed gold (OFF).
+/// Updates System Tray icon (32x32) and Taskbar icon (64x64 big / 32x32 small) to bright gold (ON) or dimmed bronze (OFF).
 pub fn update_status_icons(main_hwnd: HWND, connected: bool) {
     ensure_icons();
-    let hicon = if connected {
-        ICON_GOLD_ON.load(Ordering::Relaxed) as HICON
+    let hicon_big = if connected {
+        ICON_BIG_ON.load(Ordering::Relaxed) as HICON
     } else {
-        ICON_GOLD_OFF.load(Ordering::Relaxed) as HICON
+        ICON_BIG_OFF.load(Ordering::Relaxed) as HICON
     };
-    if hicon.is_null() {
+    let hicon_small = if connected {
+        ICON_SMALL_ON.load(Ordering::Relaxed) as HICON
+    } else {
+        ICON_SMALL_OFF.load(Ordering::Relaxed) as HICON
+    };
+    if hicon_big.is_null() || hicon_small.is_null() {
         return;
     }
 
     unsafe {
         if !main_hwnd.is_null() {
-            SetClassLongPtrW(main_hwnd, GCLP_HICON, hicon as isize);
-            SetClassLongPtrW(main_hwnd, GCLP_HICONSM, hicon as isize);
-            SendMessageW(main_hwnd, WM_SETICON, ICON_BIG as WPARAM, hicon as LPARAM);
-            SendMessageW(main_hwnd, WM_SETICON, ICON_SMALL as WPARAM, hicon as LPARAM);
+            SetClassLongPtrW(main_hwnd, GCLP_HICON, hicon_big as isize);
+            SetClassLongPtrW(main_hwnd, GCLP_HICONSM, hicon_small as isize);
+            SendMessageW(main_hwnd, WM_SETICON, ICON_BIG as WPARAM, hicon_big as LPARAM);
+            SendMessageW(main_hwnd, WM_SETICON, ICON_SMALL as WPARAM, hicon_small as LPARAM);
         }
 
         let tray_hwnd = TRAY_HWND.load(Ordering::Relaxed) as HWND;
@@ -176,7 +151,7 @@ pub fn update_status_icons(main_hwnd: HWND, connected: bool) {
             nid.hWnd = tray_hwnd;
             nid.uID = 1;
             nid.uFlags = NIF_ICON | NIF_TIP;
-            nid.hIcon = hicon;
+            nid.hIcon = hicon_small;
             let tip = to_wide(if connected {
                 "Lord of the traffic — Подключено"
             } else {
@@ -230,9 +205,9 @@ pub fn spawn_tray(tx: Sender<TrayCommand>, initial_connected: bool) {
         TRAY_HWND.store(hwnd as isize, Ordering::Relaxed);
 
         let hicon = if initial_connected {
-            ICON_GOLD_ON.load(Ordering::Relaxed) as HICON
+            ICON_SMALL_ON.load(Ordering::Relaxed) as HICON
         } else {
-            ICON_GOLD_OFF.load(Ordering::Relaxed) as HICON
+            ICON_SMALL_OFF.load(Ordering::Relaxed) as HICON
         };
 
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
