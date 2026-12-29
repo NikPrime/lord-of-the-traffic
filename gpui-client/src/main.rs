@@ -1255,20 +1255,36 @@ impl Render for LordOfTheTrafficApp {
         } else {
             rgba(0x0f172a20)
         };
-        let power_shadow = if connected {
-            BoxShadow {
-                color: rgba(0x10b98170).into(),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(36.0),
-                spread_radius: px(4.0),
-            }
+        let power_shadows = if connected {
+            vec![
+                BoxShadow {
+                    color: rgba(0x10b981aa).into(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(28.0),
+                    spread_radius: px(6.0),
+                },
+                BoxShadow {
+                    color: rgba(0x10b98155).into(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(64.0),
+                    spread_radius: px(14.0),
+                },
+            ]
         } else {
-            BoxShadow {
-                color: rgba(0x00000055).into(),
-                offset: point(px(0.0), px(10.0)),
-                blur_radius: px(24.0),
-                spread_radius: px(0.0),
-            }
+            vec![
+                BoxShadow {
+                    color: rgba(0x6366f144).into(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(40.0),
+                    spread_radius: px(4.0),
+                },
+                BoxShadow {
+                    color: rgba(0x00000066).into(),
+                    offset: point(px(0.0), px(12.0)),
+                    blur_radius: px(28.0),
+                    spread_radius: px(0.0),
+                },
+            ]
         };
 
         let status_label = if pending {
@@ -1583,32 +1599,32 @@ impl Render for LordOfTheTrafficApp {
             .flex_col()
             .items_center()
             .px(px(20.0))
-            .pt(px(8.0))
-            .pb(px(12.0))
+            .pt(px(14.0))
+            .pb(px(14.0))
             .child(
                 div()
                     .id("power-btn")
-                    .w(px(144.0))
-                    .h(px(144.0))
+                    .w(px(164.0))
+                    .h(px(164.0))
                     .rounded_full()
                     .bg(power_bg)
                     .border_3()
                     .border_color(power_border)
-                    .shadow(vec![power_shadow])
+                    .shadow(power_shadows)
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(4.0))
+                    .gap(px(5.0))
                     .cursor_pointer()
-                    .mb(px(12.0))
+                    .mb(px(16.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|app, _, _, cx| app.toggle_connection(cx)),
                     )
                     .child(
                         div()
-                            .text_size(px(46.0))
+                            .text_size(px(54.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(if connected { rgb(0xffffff) } else { text_primary })
                             .child("⏻"),
@@ -1847,23 +1863,28 @@ impl Render for LordOfTheTrafficApp {
             .child(
                 div()
                     .id("ping-all")
+                    .w(px(34.0))
                     .h(px(34.0))
-                    .px(px(12.0))
                     .rounded(px(10.0))
-                    .bg(card_bg)
+                    .bg(if testing_all {
+                        rgba(0x10b98124)
+                    } else {
+                        card_bg
+                    })
                     .border_1()
-                    .border_color(card_border)
+                    .border_color(if testing_all { emerald } else { card_border })
                     .flex()
                     .items_center()
+                    .justify_center()
                     .cursor_pointer()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(text_primary)
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(if testing_all { emerald } else { text_primary })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|app, _, _, cx| app.test_all_delays(cx)),
                     )
-                    .child(if testing_all { "Пинг..." } else { "Пинг" }),
+                    .child(if testing_all { "⋯" } else { "↻" }),
             );
 
         // Scrollable Server List
