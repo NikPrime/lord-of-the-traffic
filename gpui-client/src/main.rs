@@ -4,7 +4,7 @@ mod mihomo;
 mod tray;
 
 use gpui::{
-    div, percentage, point, prelude::*, px, rgb, rgba, size, svg, Animation, AnimationExt,
+    div, img, percentage, point, prelude::*, px, rgb, rgba, size, svg, Animation, AnimationExt,
     AnyElement, App, Application, AssetSource, Bounds, BoxShadow, Context, FocusHandle,
     FontWeight, KeyDownEvent, MouseButton, Render, Result as GpuiResult, SharedString,
     Transformation, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
@@ -13,8 +13,9 @@ use gpui::{
 use std::borrow::Cow;
 
 const REFRESH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M21 21v-5h-5"/></svg>"#;
-const POWER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>"#;
 const CHECK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>"#;
+const RING_ON_PNG: &[u8] = include_bytes!("../assets/ring_on.png");
+const RING_OFF_PNG: &[u8] = include_bytes!("../assets/ring_off.png");
 
 struct EmbeddedAssets;
 
@@ -22,8 +23,9 @@ impl AssetSource for EmbeddedAssets {
     fn load(&self, path: &str) -> GpuiResult<Option<Cow<'static, [u8]>>> {
         match path {
             "icons/refresh.svg" => Ok(Some(Cow::Borrowed(REFRESH_SVG))),
-            "icons/power.svg" => Ok(Some(Cow::Borrowed(POWER_SVG))),
             "icons/check.svg" => Ok(Some(Cow::Borrowed(CHECK_SVG))),
+            "icons/ring_on.png" => Ok(Some(Cow::Borrowed(RING_ON_PNG))),
+            "icons/ring_off.png" => Ok(Some(Cow::Borrowed(RING_OFF_PNG))),
             _ => Ok(None),
         }
     }
@@ -31,8 +33,9 @@ impl AssetSource for EmbeddedAssets {
     fn list(&self, _path: &str) -> GpuiResult<Vec<SharedString>> {
         Ok(vec![
             "icons/refresh.svg".into(),
-            "icons/power.svg".into(),
             "icons/check.svg".into(),
+            "icons/ring_on.png".into(),
+            "icons/ring_off.png".into(),
         ])
     }
 }
@@ -810,6 +813,8 @@ struct LordOfTheTrafficApp {
     config_notice: Option<String>,
     group_name: String,
     current_server: String,
+    last_visual_on: bool,
+    ring_anim_id: usize,
     servers: Vec<ServerRow>,
     search_query: String,
     search_focus: FocusHandle,
@@ -955,6 +960,7 @@ impl LordOfTheTrafficApp {
         })
         .detach();
 
+        let initial_visual_on = shared.is_connected();
         Self {
             is_dark: initial_settings.is_dark,
             profile_name: read_active_profile_name(),
@@ -963,6 +969,8 @@ impl LordOfTheTrafficApp {
             config_notice: None,
             group_name: snapshot.group_name,
             current_server: snapshot.current_server,
+            last_visual_on: initial_visual_on,
+            ring_anim_id: 0,
             servers: snapshot.servers,
             search_query: String::new(),
             search_focus,
@@ -1167,16 +1175,29 @@ impl LordOfTheTrafficApp {
 
     fn remove_profile(&mut self, profile: ProfileEntry, cx: &mut Context<Self>) {
         match delete_profile(&profile.uid, &profile.file) {
-            Ok(()) => {
+            Ok(cleared_core) => {
                 self.profiles = list_profiles();
                 self.profile_name = read_active_profile_name();
+                if cleared_core || self.profiles.is_empty() {
+                    self.servers.clear();
+                    self.current_server.clear();
+                    self.group_name.clear();
+                    self.shared.delays.lock().unwrap().clear();
+                    if self.shared.is_connected() {
+                        set_tun_enabled(false);
+                        set_proxy_enabled(false);
+                        self.shared.tun_on.store(false, Ordering::Relaxed);
+                        self.shared.proxy_on.store(false, Ordering::Relaxed);
+                        update_status_icons(MAIN_HWND.load(Ordering::Relaxed) as HWND, false);
+                    }
+                }
                 self.config_notice = Some(format!("Удалён конфиг: {}", profile.name));
             }
             Err(e) => {
                 self.config_notice = Some(e);
             }
         }
-        cx.notify();
+        cx.refresh_windows();
     }
 
     fn switch_profile(&mut self, profile: ProfileEntry, cx: &mut Context<Self>) {
@@ -1340,6 +1361,12 @@ impl Render for LordOfTheTrafficApp {
         let dark = self.is_dark;
         let connected = self.shared.is_connected();
         let pending = self.shared.connect_pending.load(Ordering::Relaxed);
+        let visual_on = if pending { !connected } else { connected };
+        if visual_on != self.last_visual_on {
+            self.last_visual_on = visual_on;
+            self.ring_anim_id = self.ring_anim_id.wrapping_add(1).max(1);
+        }
+        let anim_id = self.ring_anim_id;
         let preferred_mode = self.shared.mode();
         let widget_on = self.shared.widget_visible.load(Ordering::Relaxed);
         let search_focused = self.search_focus.is_focused(window);
@@ -1361,46 +1388,6 @@ impl Render for LordOfTheTrafficApp {
         let up_bps = self.shared.traffic.up.load(Ordering::Relaxed);
         let testing_all = *self.shared.testing_all.lock().unwrap();
         let servers = self.filtered_sorted_servers();
-
-        // Focused tight golden ring glow (no muddy brown background wash)
-        let ring_outer_bg = if connected {
-            if dark { rgb(0xf5c84c) } else { rgb(0xd4a12a) }
-        } else if dark {
-            rgb(0x524524)
-        } else {
-            rgb(0xb8a374)
-        };
-        let ring_inner_border = if connected {
-            if dark { rgb(0xc9972c) } else { rgb(0xa87918) }
-        } else if dark {
-            rgb(0x2a2416)
-        } else {
-            rgb(0xd4c7a8)
-        };
-        let ring_core_bg = if dark { rgb(0x0d0d11) } else { rgb(0xfaf8f2) };
-        let power_shadows = if connected {
-            vec![
-                BoxShadow {
-                    color: rgba(0xf5c84c88).into(),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(16.0),
-                    spread_radius: px(1.0),
-                },
-                BoxShadow {
-                    color: rgba(0xd99b2644).into(),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(34.0),
-                    spread_radius: px(2.0),
-                },
-            ]
-        } else {
-            vec![BoxShadow {
-                color: rgba(0x00000055).into(),
-                offset: point(px(0.0), px(8.0)),
-                blur_radius: px(20.0),
-                spread_radius: px(0.0),
-            }]
-        };
 
         // Header — ultra-clean minimal bar with hairline divider
         let header = div()
@@ -1711,59 +1698,58 @@ impl Render for LordOfTheTrafficApp {
                 .child(panel.child(plist));
         }
 
-        // Hero Connect Section — Mordor One Ring centerpiece
+        // Hero Connect Section — Solar Eclipse #6 (1:1 high-res ON/OFF with smooth 360ms crossfade)
+        let on_overlay = div()
+            .absolute()
+            .inset_0()
+            .child(img("icons/ring_on.png").w(px(184.0)).h(px(184.0)));
+        let on_layer: AnyElement = if anim_id == 0 {
+            on_overlay
+                .opacity(if visual_on { 1.0 } else { 0.0 })
+                .into_any_element()
+        } else {
+            on_overlay
+                .with_animation(
+                    ("ring-fade", anim_id),
+                    Animation::new(Duration::from_millis(360)),
+                    move |el, delta| {
+                        let eased = if delta < 0.5 {
+                            4.0 * delta * delta * delta
+                        } else {
+                            1.0 - (-2.0 * delta + 2.0).powi(3) / 2.0
+                        };
+                        let op = if visual_on { eased } else { 1.0 - eased };
+                        el.opacity(op)
+                    },
+                )
+                .into_any_element()
+        };
+
         let hero = div()
             .flex()
             .flex_col()
             .items_center()
             .px(px(20.0))
-            .pt(px(26.0))
-            .pb(px(14.0))
+            .pt(px(14.0))
+            .pb(px(12.0))
             .child(
-                // Outer thick metallic gold ring
                 div()
                     .id("power-btn")
-                    .w(px(138.0))
-                    .h(px(138.0))
+                    .relative()
+                    .w(px(184.0))
+                    .h(px(184.0))
                     .rounded_full()
-                    .bg(ring_outer_bg)
-                    .p(px(7.0))
-                    .shadow(power_shadows)
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .mb(px(18.0))
+                    .mb(px(8.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|app, _, _, cx| app.toggle_connection(cx)),
                     )
-                    .child(
-                        // Inner beveled rim + obsidian core
-                        div()
-                            .size_full()
-                            .rounded_full()
-                            .bg(ring_core_bg)
-                            .border_2()
-                            .border_color(ring_inner_border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(if pending {
-                                div()
-                                    .text_size(px(18.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(gold)
-                                    .child("...")
-                                    .into_any_element()
-                            } else {
-                                svg()
-                                    .path("icons/power.svg")
-                                    .size(px(46.0))
-                                    .text_color(if connected { gold } else { gold_muted })
-                                    .into_any_element()
-                            }),
-                    ),
+                    .child(img("icons/ring_off.png").w(px(184.0)).h(px(184.0)))
+                    .child(on_layer),
             )
             .child(
                 // Clean speed counters right below the ring
@@ -1789,7 +1775,7 @@ impl Render for LordOfTheTrafficApp {
                     ),
             )
             .child(
-                // Full-width forged-iron segmented TUN / Proxy pill
+                // Full-width forged-iron segmented Proxy / TUN pill (Proxy left, TUN right)
                 div()
                     .w_full()
                     .flex()
@@ -1800,36 +1786,6 @@ impl Render for LordOfTheTrafficApp {
                     .border_1()
                     .border_color(card_border)
                     .gap(px(3.0))
-                    .child(
-                        div()
-                            .id("mode-tun")
-                            .flex_1()
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(if preferred_mode == ConnectionMode::Tun {
-                                card_elevated
-                            } else {
-                                rgba(0x00000000)
-                            })
-                            .text_color(if preferred_mode == ConnectionMode::Tun {
-                                text_primary
-                            } else {
-                                text_secondary
-                            })
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|app, _, _, cx| {
-                                    app.set_mode(ConnectionMode::Tun, cx);
-                                }),
-                            )
-                            .child("TUN (весь ПК)"),
-                    )
                     .child(
                         div()
                             .id("mode-proxy")
@@ -1859,6 +1815,36 @@ impl Render for LordOfTheTrafficApp {
                                 }),
                             )
                             .child("Proxy"),
+                    )
+                    .child(
+                        div()
+                            .id("mode-tun")
+                            .flex_1()
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(if preferred_mode == ConnectionMode::Tun {
+                                card_elevated
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .text_color(if preferred_mode == ConnectionMode::Tun {
+                                text_primary
+                            } else {
+                                text_secondary
+                            })
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _, _, cx| {
+                                    app.set_mode(ConnectionMode::Tun, cx);
+                                }),
+                            )
+                            .child("TUN (весь ПК)"),
                     ),
             );
 
@@ -2038,12 +2024,16 @@ impl Render for LordOfTheTrafficApp {
 
             let row = div()
                 .id(("srv", idx))
+                .relative()
                 .px(px(14.0))
                 .py(px(11.0))
                 .bg(if is_selected {
-                    if dark { rgba(0xffffff08) } else { rgba(0x1a191708) }
+                    if dark { rgba(0xf5c84c18) } else { rgba(0xc9972c1a) }
                 } else {
                     rgba(0x00000000)
+                })
+                .when(is_selected, |el| {
+                    el.border_l_2().border_color(gold)
                 })
                 .when(idx + 1 < total_servers, |el| {
                     el.border_b_1().border_color(divider_color)
@@ -2071,11 +2061,11 @@ impl Render for LordOfTheTrafficApp {
                             div()
                                 .text_size(px(13.0))
                                 .font_weight(if is_selected {
-                                    FontWeight::SEMIBOLD
+                                    FontWeight::BOLD
                                 } else {
                                     FontWeight::NORMAL
                                 })
-                                .text_color(text_primary)
+                                .text_color(if is_selected { gold } else { text_primary })
                                 .child(SharedString::from(srv_clean_name)),
                         ),
                 )
@@ -2089,8 +2079,8 @@ impl Render for LordOfTheTrafficApp {
                             el.child(
                                 svg()
                                     .path("icons/check.svg")
-                                    .size(px(15.0))
-                                    .text_color(text_secondary),
+                                    .size(px(16.0))
+                                    .text_color(gold),
                             )
                         })
                         .child(
