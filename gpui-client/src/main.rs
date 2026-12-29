@@ -13,20 +13,27 @@ use gpui::{
 use std::borrow::Cow;
 
 const REFRESH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M21 21v-5h-5"/></svg>"#;
+const POWER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>"#;
+const CHECK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>"#;
 
 struct EmbeddedAssets;
 
 impl AssetSource for EmbeddedAssets {
     fn load(&self, path: &str) -> GpuiResult<Option<Cow<'static, [u8]>>> {
-        if path == "icons/refresh.svg" {
-            Ok(Some(Cow::Borrowed(REFRESH_SVG)))
-        } else {
-            Ok(None)
+        match path {
+            "icons/refresh.svg" => Ok(Some(Cow::Borrowed(REFRESH_SVG))),
+            "icons/power.svg" => Ok(Some(Cow::Borrowed(POWER_SVG))),
+            "icons/check.svg" => Ok(Some(Cow::Borrowed(CHECK_SVG))),
+            _ => Ok(None),
         }
     }
 
     fn list(&self, _path: &str) -> GpuiResult<Vec<SharedString>> {
-        Ok(vec!["icons/refresh.svg".into()])
+        Ok(vec![
+            "icons/refresh.svg".into(),
+            "icons/power.svg".into(),
+            "icons/check.svg".into(),
+        ])
     }
 }
 
@@ -57,16 +64,16 @@ fn extract_flag(raw: &str) -> (Option<String>, String) {
     (iso, out.trim().to_string())
 }
 
-/// Renders a crisp 20x14 GPU-drawn country flag for common VPN countries, or a clean ISO badge fallback.
+/// Renders a crisp 20x20 circular GPU-drawn country flag for common VPN countries, or a clean ISO badge fallback.
 fn render_flag(iso: &str) -> AnyElement {
     let frame = || {
         div()
             .w(px(20.0))
-            .h(px(14.0))
-            .rounded(px(3.0))
+            .h(px(20.0))
+            .rounded_full()
             .overflow_hidden()
             .border_1()
-            .border_color(rgba(0xffffff28))
+            .border_color(rgba(0xffffff22))
             .flex_shrink_0()
     };
 
@@ -272,6 +279,38 @@ fn capture_main_hwnd() {
     unsafe {
         let tid = GetCurrentThreadId();
         EnumThreadWindows(tid, Some(capture_main_hwnd_cb), 0);
+    }
+}
+
+fn apply_main_window_chrome(dark: bool) {
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = raw as HWND;
+    let use_dark: u32 = if dark { 1 } else { 0 };
+    // COLORREF is 0x00BBGGRR: #0b0b0e -> 0x000e0b0b, #f4f3ee -> 0x00eef3f4
+    let caption_color: u32 = if dark { 0x000e0b0b } else { 0x00eef3f4 };
+    let text_color: u32 = if dark { 0x00e6eff3 } else { 0x0017191a };
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            20, // DWMWA_USE_IMMERSIVE_DARK_MODE
+            &use_dark as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            35, // DWMWA_CAPTION_COLOR
+            &caption_color as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            36, // DWMWA_TEXT_COLOR
+            &text_color as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 }
 
@@ -1305,121 +1344,84 @@ impl Render for LordOfTheTrafficApp {
         let widget_on = self.shared.widget_visible.load(Ordering::Relaxed);
         let search_focused = self.search_focus.is_focused(window);
 
-        // Mordor / One Ring (dark) & Minas Tirith (light) palette
+        // Mordor / One Ring (dark) & Minas Tirith (light) — 1:1 with concept
         let bg_color = if dark { rgb(0x0b0b0e) } else { rgb(0xf4f3ee) };
-        let card_bg = if dark { rgb(0x141418) } else { rgb(0xffffff) };
-        let card_border = if dark { rgba(0xf5c84c1c) } else { rgba(0x8a6d2b28) };
-        let text_primary = if dark { rgb(0xf3efe6) } else { rgb(0x1a1917) };
-        let text_secondary = if dark { rgb(0x8e897e) } else { rgb(0x6b655a) };
-        let gold = if dark { rgb(0xf5c84c) } else { rgb(0xb8861e) };
-        let gold_soft_bg = if dark { rgba(0xf5c84c1f) } else { rgba(0xc9972c1f) };
-        let gold_soft_border = if dark { rgba(0xf5c84c77) } else { rgba(0xb8861e77) };
+        let card_bg = if dark { rgb(0x131317) } else { rgb(0xffffff) };
+        let card_elevated = if dark { rgb(0x232329) } else { rgb(0xeae6dc) };
+        let card_border = if dark { rgba(0xffffff12) } else { rgba(0x1a191716) };
+        let divider_color = if dark { rgba(0xffffff0c) } else { rgba(0x1a191710) };
+        let text_primary = if dark { rgb(0xf2efe9) } else { rgb(0x1a1917) };
+        let text_secondary = if dark { rgb(0x8a8780) } else { rgb(0x6b655a) };
+        let gold = if dark { rgb(0xf5c84c) } else { rgb(0xc49222) };
+        let gold_muted = if dark { rgb(0xb89c58) } else { rgb(0x8f6b1b) };
+        let gold_soft_bg = if dark { rgba(0xf5c84c18) } else { rgba(0xc9972c1a) };
+        let gold_soft_border = if dark { rgba(0xf5c84c55) } else { rgba(0xb8861e55) };
 
         let down_bps = self.shared.traffic.down.load(Ordering::Relaxed);
         let up_bps = self.shared.traffic.up.load(Ordering::Relaxed);
         let testing_all = *self.shared.testing_all.lock().unwrap();
         let servers = self.filtered_sorted_servers();
 
-        let power_bg = if dark {
-            if connected { rgb(0x14120b) } else { rgb(0x111115) }
-        } else if connected {
-            rgb(0xfffaf0)
-        } else {
-            rgb(0xffffff)
-        };
-        let power_border = if connected {
-            if dark { rgb(0xf5c84c) } else { rgb(0xc9972c) }
+        // Focused tight golden ring glow (no muddy brown background wash)
+        let ring_outer_bg = if connected {
+            if dark { rgb(0xf5c84c) } else { rgb(0xd4a12a) }
         } else if dark {
-            rgba(0x8a6d2b88)
+            rgb(0x524524)
         } else {
-            rgba(0x8a6d2b66)
+            rgb(0xb8a374)
         };
+        let ring_inner_border = if connected {
+            if dark { rgb(0xc9972c) } else { rgb(0xa87918) }
+        } else if dark {
+            rgb(0x2a2416)
+        } else {
+            rgb(0xd4c7a8)
+        };
+        let ring_core_bg = if dark { rgb(0x0d0d11) } else { rgb(0xfaf8f2) };
         let power_shadows = if connected {
             vec![
                 BoxShadow {
-                    color: rgba(0xf5c84ccc).into(),
+                    color: rgba(0xf5c84c88).into(),
                     offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(28.0),
-                    spread_radius: px(4.0),
-                },
-                BoxShadow {
-                    color: rgba(0xd9770666).into(),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(64.0),
-                    spread_radius: px(12.0),
-                },
-            ]
-        } else {
-            vec![
-                BoxShadow {
-                    color: rgba(0x8a6d2b30).into(),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(22.0),
+                    blur_radius: px(16.0),
                     spread_radius: px(1.0),
                 },
                 BoxShadow {
-                    color: rgba(0x00000077).into(),
-                    offset: point(px(0.0), px(12.0)),
-                    blur_radius: px(28.0),
-                    spread_radius: px(0.0),
+                    color: rgba(0xd99b2644).into(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(34.0),
+                    spread_radius: px(2.0),
                 },
             ]
-        };
-
-        let status_label = if pending {
-            "ЖДЁМ..."
-        } else if connected {
-            "ПОДКЛЮЧЕНО"
         } else {
-            "ПОДКЛЮЧИТЬ"
+            vec![BoxShadow {
+                color: rgba(0x00000055).into(),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(20.0),
+                spread_radius: px(0.0),
+            }]
         };
 
-        // Header
+        // Header — ultra-clean minimal bar with hairline divider
         let header = div()
             .flex()
             .items_center()
             .justify_between()
             .px(px(20.0))
-            .pt(px(14.0))
-            .pb(px(10.0))
+            .pt(px(12.0))
+            .pb(px(12.0))
+            .border_b_1()
+            .border_color(divider_color)
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(10.0))
+                    .flex_col()
                     .child(
                         div()
-                            .w(px(34.0))
-                            .h(px(34.0))
-                            .rounded(px(10.0))
-                            .bg(if dark { rgb(0x141418) } else { rgb(0xffffff) })
-                            .border_2()
-                            .border_color(if connected { gold } else { rgba(0x8a6d2b88) })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(if connected { gold } else { text_secondary })
-                            .text_size(px(16.0))
+                            .text_size(px(15.0))
                             .font_weight(FontWeight::BOLD)
-                            .child("⏻"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(15.0))
-                                    .font_weight(FontWeight::EXTRA_BOLD)
-                                    .text_color(text_primary)
-                                    .child("Lord of the traffic"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(text_secondary)
-                                    .child(SharedString::from(self.profile_name.clone())),
-                            ),
+                            .text_color(text_primary)
+                            .child("Lord of the traffic"),
                     ),
             )
             .child(
@@ -1431,30 +1433,30 @@ impl Render for LordOfTheTrafficApp {
                         div()
                             .id("configs-toggle")
                             .px(px(10.0))
-                            .h(px(32.0))
-                            .rounded(px(10.0))
+                            .h(px(28.0))
+                            .rounded(px(8.0))
                             .bg(if self.configs_open {
-                                gold_soft_bg
+                                card_elevated
                             } else {
-                                card_bg
+                                rgba(0x00000000)
                             })
                             .border_1()
                             .border_color(if self.configs_open {
-                                gold_soft_border
-                            } else {
                                 card_border
+                            } else {
+                                rgba(0x00000000)
                             })
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .text_color(if self.configs_open {
-                                gold
+                                text_primary
                             } else {
                                 text_secondary
                             })
                             .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|app, _, _, cx| {
@@ -1472,22 +1474,26 @@ impl Render for LordOfTheTrafficApp {
                         div()
                             .id("widget-toggle")
                             .px(px(10.0))
-                            .h(px(32.0))
-                            .rounded(px(10.0))
-                            .bg(if widget_on { gold_soft_bg } else { card_bg })
+                            .h(px(28.0))
+                            .rounded(px(8.0))
+                            .bg(if widget_on {
+                                card_elevated
+                            } else {
+                                rgba(0x00000000)
+                            })
                             .border_1()
                             .border_color(if widget_on {
-                                gold_soft_border
-                            } else {
                                 card_border
+                            } else {
+                                rgba(0x00000000)
                             })
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(if widget_on { gold } else { text_secondary })
+                            .text_color(if widget_on { text_primary } else { text_secondary })
                             .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|app, _, _, cx| app.toggle_widget(cx)),
@@ -1497,23 +1503,21 @@ impl Render for LordOfTheTrafficApp {
                     .child(
                         div()
                             .id("theme-toggle")
-                            .w(px(32.0))
-                            .h(px(32.0))
-                            .rounded(px(10.0))
-                            .bg(card_bg)
-                            .border_1()
-                            .border_color(card_border)
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(8.0))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(gold)
+                            .text_color(text_secondary)
                             .text_size(px(14.0))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|app, _, _, cx| {
                                     app.is_dark = !app.is_dark;
                                     let d = app.is_dark;
+                                    apply_main_window_chrome(d);
                                     app.shared.persist_settings(|s| s.is_dark = d);
                                     cx.notify();
                                 }),
@@ -1707,211 +1711,180 @@ impl Render for LordOfTheTrafficApp {
                 .child(panel.child(plist));
         }
 
-        // Hero Connect Section
+        // Hero Connect Section — Mordor One Ring centerpiece
         let hero = div()
             .flex()
             .flex_col()
             .items_center()
             .px(px(20.0))
-            .pt(px(14.0))
+            .pt(px(26.0))
             .pb(px(14.0))
             .child(
+                // Outer thick metallic gold ring
                 div()
                     .id("power-btn")
-                    .w(px(164.0))
-                    .h(px(164.0))
+                    .w(px(138.0))
+                    .h(px(138.0))
                     .rounded_full()
-                    .bg(power_bg)
-                    .border_4()
-                    .border_color(power_border)
+                    .bg(ring_outer_bg)
+                    .p(px(7.0))
                     .shadow(power_shadows)
                     .flex()
-                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(5.0))
                     .cursor_pointer()
-                    .mb(px(16.0))
+                    .mb(px(18.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|app, _, _, cx| app.toggle_connection(cx)),
                     )
                     .child(
+                        // Inner beveled rim + obsidian core
                         div()
-                            .text_size(px(54.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if connected { gold } else { rgb(0x8a6d2b) })
-                            .child("⏻"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if connected { gold } else { text_secondary })
-                            .child(status_label),
-                    ),
-            )
-            .child({
-                let (cur_flag, cur_clean) = extract_flag(&self.current_server);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .mb(px(4.0))
-                    .when_some(cur_flag, |el, iso| el.child(render_flag(&iso)))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if connected { gold } else { text_secondary })
-                            .child(SharedString::from(if cur_clean.is_empty() {
-                                "Выберите сервер ниже".to_string()
-                            } else {
-                                cur_clean
-                            })),
-                    )
-            })
-            .child(
-                div()
-                    .h(px(20.0))
-                    .mb(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(16.0))
-                    .when(connected, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(text_secondary)
-                                .child(SharedString::from(format!("↓ {}", format_speed(down_bps)))),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(text_secondary)
-                                .child(SharedString::from(format!("↑ {}", format_speed(up_bps)))),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
+                            .size_full()
+                            .rounded_full()
+                            .bg(ring_core_bg)
+                            .border_2()
+                            .border_color(ring_inner_border)
                             .flex()
                             .items_center()
-                            .p(px(3.0))
-                            .rounded(px(12.0))
-                            .bg(card_bg)
-                            .border_1()
-                            .border_color(card_border)
-                            .gap(px(4.0))
-                            .child(
+                            .justify_center()
+                            .child(if pending {
                                 div()
-                                    .id("mode-proxy")
-                                    .px(px(14.0))
-                                    .py(px(6.0))
-                                    .rounded(px(9.0))
-                                    .cursor_pointer()
-                                    .bg(if preferred_mode == ConnectionMode::Proxy {
-                                        gold_soft_bg
-                                    } else {
-                                        rgba(0x00000000)
-                                    })
-                                    .text_color(if preferred_mode == ConnectionMode::Proxy {
-                                        gold
-                                    } else {
-                                        text_secondary
-                                    })
-                                    .text_size(px(12.0))
+                                    .text_size(px(18.0))
                                     .font_weight(FontWeight::BOLD)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|app, _, _, cx| {
-                                            app.set_mode(ConnectionMode::Proxy, cx);
-                                        }),
-                                    )
-                                    .child("Proxy"),
-                            )
-                            .child(
-                                div()
-                                    .id("mode-tun")
-                                    .px(px(14.0))
-                                    .py(px(6.0))
-                                    .rounded(px(9.0))
-                                    .cursor_pointer()
-                                    .bg(if preferred_mode == ConnectionMode::Tun {
-                                        gold_soft_bg
-                                    } else {
-                                        rgba(0x00000000)
-                                    })
-                                    .text_color(if preferred_mode == ConnectionMode::Tun {
-                                        gold
-                                    } else {
-                                        text_secondary
-                                    })
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|app, _, _, cx| {
-                                            app.set_mode(ConnectionMode::Tun, cx);
-                                        }),
-                                    )
-                                    .child("TUN (весь ПК)"),
-                            ),
+                                    .text_color(gold)
+                                    .child("...")
+                                    .into_any_element()
+                            } else {
+                                svg()
+                                    .path("icons/power.svg")
+                                    .size(px(46.0))
+                                    .text_color(if connected { gold } else { gold_muted })
+                                    .into_any_element()
+                            }),
+                    ),
+            )
+            .child(
+                // Clean speed counters right below the ring
+                div()
+                    .h(px(20.0))
+                    .mb(px(18.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(18.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if connected { gold_muted } else { text_secondary })
+                            .child(SharedString::from(format!("↑ {}", format_speed(up_bps)))),
                     )
                     .child(
                         div()
-                            .id("auto-best")
-                            .px(px(12.0))
-                            .py(px(8.0))
-                            .rounded(px(12.0))
-                            .cursor_pointer()
-                            .bg(if self.auto_best { gold_soft_bg } else { card_bg })
-                            .border_1()
-                            .border_color(if self.auto_best {
-                                gold_soft_border
-                            } else {
-                                card_border
-                            })
-                            .text_color(if self.auto_best { gold } else { text_secondary })
                             .text_size(px(12.0))
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if connected { gold_muted } else { text_secondary })
+                            .child(SharedString::from(format!("↓ {}", format_speed(down_bps)))),
+                    ),
+            )
+            .child(
+                // Full-width forged-iron segmented TUN / Proxy pill
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .p(px(3.0))
+                    .rounded(px(11.0))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(card_border)
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .id("mode-tun")
+                            .flex_1()
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(if preferred_mode == ConnectionMode::Tun {
+                                card_elevated
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .text_color(if preferred_mode == ConnectionMode::Tun {
+                                text_primary
+                            } else {
+                                text_secondary
+                            })
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|app, _, _, cx| {
-                                    app.auto_best = !app.auto_best;
-                                    let ab = app.auto_best;
-                                    app.shared.persist_settings(|s| s.auto_best = ab);
-                                    cx.notify();
+                                    app.set_mode(ConnectionMode::Tun, cx);
                                 }),
                             )
-                            .child("★ Авто: лучший"),
+                            .child("TUN (весь ПК)"),
+                    )
+                    .child(
+                        div()
+                            .id("mode-proxy")
+                            .flex_1()
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(if preferred_mode == ConnectionMode::Proxy {
+                                card_elevated
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .text_color(if preferred_mode == ConnectionMode::Proxy {
+                                text_primary
+                            } else {
+                                text_secondary
+                            })
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _, _, cx| {
+                                    app.set_mode(ConnectionMode::Proxy, cx);
+                                }),
+                            )
+                            .child("Proxy"),
                     ),
             );
 
-        // Search + Ping + Sort Toolbar
+        // Search + Auto-best + Refresh Toolbar
         let search_placeholder = format!("Поиск серверов ({})...", self.servers.len());
         let toolbar = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .px(px(20.0))
-            .mb(px(8.0))
+            .mb(px(10.0))
             .child(
                 div()
                     .id("search-box")
                     .track_focus(&self.search_focus)
                     .flex_1()
-                    .h(px(34.0))
+                    .h(px(32.0))
                     .px(px(10.0))
-                    .rounded(px(10.0))
+                    .rounded(px(9.0))
                     .bg(card_bg)
                     .border_1()
-                    .border_color(if search_focused { gold } else { card_border })
+                    .border_color(if search_focused {
+                        gold_soft_border
+                    } else {
+                        card_border
+                    })
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1964,18 +1937,41 @@ impl Render for LordOfTheTrafficApp {
             )
             .child(
                 div()
+                    .id("auto-best")
+                    .px(px(10.0))
+                    .h(px(32.0))
+                    .rounded(px(9.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .bg(if self.auto_best { card_elevated } else { card_bg })
+                    .border_1()
+                    .border_color(card_border)
+                    .text_color(if self.auto_best { gold } else { text_secondary })
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, _, _, cx| {
+                            app.auto_best = !app.auto_best;
+                            let ab = app.auto_best;
+                            app.shared.persist_settings(|s| s.auto_best = ab);
+                            cx.notify();
+                        }),
+                    )
+                    .child("★ Авто"),
+            )
+            .child(
+                div()
                     .id("ping-all")
-                    .w(px(34.0))
-                    .h(px(34.0))
-                    .rounded(px(10.0))
-                    .bg(if testing_all {
-                        rgba(0xfbbf2424)
-                    } else {
-                        card_bg
-                    })
+                    .w(px(32.0))
+                    .h(px(32.0))
+                    .rounded(px(9.0))
+                    .bg(card_bg)
                     .border_1()
                     .border_color(if testing_all {
-                        rgb(0xfbbf24)
+                        gold_soft_border
                     } else {
                         card_border
                     })
@@ -1990,8 +1986,8 @@ impl Render for LordOfTheTrafficApp {
                     .child(if testing_all {
                         svg()
                             .path("icons/refresh.svg")
-                            .size(px(17.0))
-                            .text_color(rgb(0xfbbf24))
+                            .size(px(15.0))
+                            .text_color(gold)
                             .with_animation(
                                 "ping-spin",
                                 Animation::new(Duration::from_millis(850)).repeat(),
@@ -2005,54 +2001,52 @@ impl Render for LordOfTheTrafficApp {
                     } else {
                         svg()
                             .path("icons/refresh.svg")
-                            .size(px(17.0))
-                            .text_color(text_primary)
+                            .size(px(15.0))
+                            .text_color(text_secondary)
                             .into_any_element()
                     }),
             );
 
-        // Scrollable Server List
-        let mut list_el = div()
+        // Unified Single-Card Scrollable Server List (exact Mordor mockup style)
+        let mut list_inner = div()
             .id("server-list")
             .flex_1()
             .overflow_y_scroll()
-            .px(px(20.0))
-            .pb(px(16.0))
             .flex()
-            .flex_col()
-            .gap(px(6.0));
+            .flex_col();
 
+        let total_servers = servers.len();
         for (idx, (srv, delay)) in servers.into_iter().enumerate() {
             let is_selected = srv.name == self.current_server;
             let name_for_select = srv.name.clone();
             let name_for_ping = srv.name.clone();
             let (srv_flag, srv_clean_name) = extract_flag(&srv.name);
 
-            let (delay_text, delay_color) = if delay == -2 {
-                ("...".to_string(), text_secondary)
+            let (delay_text, delay_color, delay_bg) = if delay == -2 {
+                ("...".to_string(), text_secondary, rgba(0xffffff0a))
             } else if delay == -1 {
-                ("Пинг".to_string(), text_secondary)
+                ("—".to_string(), text_secondary, rgba(0xffffff0a))
             } else if delay == 0 || delay >= 100_000 {
-                ("Таймаут".to_string(), rgb(0xef4444))
+                ("Таймаут".to_string(), rgb(0xf87171), rgba(0xef44441f))
             } else if delay < 200 {
-                (format!("{delay} мс"), rgb(0x22c55e))
+                (format!("{delay} ms"), rgb(0x34d399), rgba(0x10b9811f))
             } else if delay < 450 {
-                (format!("{delay} мс"), rgb(0xf59e0b))
+                (format!("{delay} ms"), rgb(0xfbbf24), rgba(0xf59e0b1f))
             } else {
-                (format!("{delay} мс"), rgb(0xef4444))
+                (format!("{delay} ms"), rgb(0xf87171), rgba(0xef44441f))
             };
 
             let row = div()
                 .id(("srv", idx))
                 .px(px(14.0))
-                .py(px(10.0))
-                .rounded(px(12.0))
-                .bg(if is_selected { gold_soft_bg } else { card_bg })
-                .border_1()
-                .border_color(if is_selected {
-                    gold_soft_border
+                .py(px(11.0))
+                .bg(if is_selected {
+                    if dark { rgba(0xffffff08) } else { rgba(0x1a191708) }
                 } else {
-                    card_border
+                    rgba(0x00000000)
+                })
+                .when(idx + 1 < total_servers, |el| {
+                    el.border_b_1().border_color(divider_color)
                 })
                 .flex()
                 .items_center()
@@ -2072,70 +2066,77 @@ impl Render for LordOfTheTrafficApp {
                         .gap(px(10.0))
                         .min_w_0()
                         .flex_1()
-                        .child(
-                            div()
-                                .w(px(10.0))
-                                .h(px(10.0))
-                                .rounded_full()
-                                .bg(if is_selected {
-                                    gold
-                                } else if dark {
-                                    rgba(0xf3efe633)
-                                } else {
-                                    rgba(0x1a191733)
-                                }),
-                        )
                         .when_some(srv_flag, |el, iso| el.child(render_flag(&iso)))
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(if is_selected {
-                                            FontWeight::BOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(if is_selected { gold } else { text_primary })
-                                        .child(SharedString::from(srv_clean_name)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(text_secondary)
-                                        .child(SharedString::from(srv.kind)),
-                                ),
+                                .text_size(px(13.0))
+                                .font_weight(if is_selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(text_primary)
+                                .child(SharedString::from(srv_clean_name)),
                         ),
                 )
                 .child(
                     div()
-                        .id(("ping", idx))
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(8.0))
-                        .bg(if dark {
-                            rgba(0xffffff0c)
-                        } else {
-                            rgba(0x0f172a0a)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .flex_shrink_0()
+                        .when(is_selected, |el| {
+                            el.child(
+                                svg()
+                                    .path("icons/check.svg")
+                                    .size(px(15.0))
+                                    .text_color(text_secondary),
+                            )
                         })
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(delay_color)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |app, _, _, cx| {
-                                cx.stop_propagation();
-                                app.test_single_delay(name_for_ping.clone(), cx);
-                            }),
-                        )
-                        .child(SharedString::from(delay_text)),
+                        .child(
+                            div()
+                                .id(("ping", idx))
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(6.0))
+                                .bg(delay_bg)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(delay_color)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |app, _, _, cx| {
+                                        cx.stop_propagation();
+                                        app.test_single_delay(name_for_ping.clone(), cx);
+                                    }),
+                                )
+                                .child(SharedString::from(delay_text)),
+                        ),
                 );
 
-            list_el = list_el.child(row);
+            list_inner = list_inner.child(row);
         }
+
+        let list_el = div()
+            .flex_1()
+            .min_h_0()
+            .px(px(20.0))
+            .pb(px(18.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .rounded(px(14.0))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(card_border)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(list_inner),
+            );
 
         div()
             .flex()
@@ -2153,6 +2154,7 @@ fn main() {
     init_dynamic_taskbar_app_id();
     Application::new().with_assets(EmbeddedAssets).run(|cx: &mut App| {
         let settings = load_settings();
+        let initial_is_dark = settings.is_dark;
         let traffic = TrafficStats::new();
         spawn_traffic_stream(traffic.clone());
 
@@ -2208,6 +2210,7 @@ fn main() {
         )
         .unwrap();
         capture_main_hwnd();
+        apply_main_window_chrome(initial_is_dark);
         update_status_icons(
             MAIN_HWND.load(Ordering::Relaxed) as HWND,
             initial_connected,
