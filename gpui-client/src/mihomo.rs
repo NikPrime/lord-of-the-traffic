@@ -175,9 +175,13 @@ pub fn ensure_core_running() {
         return;
     }
     let Some(cfg_dir) = verge_dir() else { return };
+    let _ = std::fs::create_dir_all(&cfg_dir);
     let cfg_file = cfg_dir.join("clash-verge.yaml");
     if !cfg_file.exists() {
-        return;
+        let starter = format!(
+            "mode: rule\nmixed-port: 7897\nallow-lan: false\nlog-level: warning\nipv6: false\nexternal-controller: 127.0.0.1:9097\nsecret: {API_SECRET}\nproxies: []\nrules:\n- MATCH,DIRECT\n"
+        );
+        let _ = std::fs::write(&cfg_file, starter);
     }
 
     // Look for verge-mihomo.exe next to our exe, or in %LOCALAPPDATA%\Lord of the traffic
@@ -679,7 +683,10 @@ sniffer:
         let _ = std::fs::write(&p_yaml, updated.join("\n"));
     }
 
-    // Hot-reload Mihomo
+    // Ensure Mihomo is running (important on a fresh PC), then hot-reload
+    if !is_core_alive() {
+        ensure_core_running();
+    }
     shared_agent()
         .put(&format!("{API_BASE}/configs?force=true"))
         .set("Authorization", &format!("Bearer {API_SECRET}"))

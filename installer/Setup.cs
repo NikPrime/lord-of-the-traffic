@@ -221,6 +221,12 @@ namespace LordOfTheTrafficSetup
                     CopyIfMissingOrSafe(Path.Combine(cfgSrcDir, "dns_config.yaml"), Path.Combine(ConfigDir, "dns_config.yaml"));
                     CopyIfMissingOrSafe(Path.Combine(cfgSrcDir, "tun_config.yaml"), Path.Combine(ConfigDir, "config.yaml"));
 
+                    var resSrcDir = Path.Combine(InstallDir, "resources");
+                    foreach (var geo in new[] { "geoip.dat", "geosite.dat", "Country.mmdb", "ASN.mmdb" })
+                    {
+                        CopyIfMissingOrSafe(Path.Combine(resSrcDir, geo), Path.Combine(ConfigDir, geo));
+                    }
+
                     if (installTun)
                     {
                         var svcInst = Path.Combine(InstallDir, "resources", "clash-verge-service-install.exe");
