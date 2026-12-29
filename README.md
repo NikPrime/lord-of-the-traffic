@@ -6,6 +6,10 @@ Desktop proxy & TUN client for Windows (based on [Clash Verge Rev](https://githu
 
 ## Features
 
+- **Native Rust + GPUI Client (`gpui-client/` → `lord-of-the-traffic-gpui.exe`)**:
+  - Ultra-lightweight **8.8 MB** single executable, **1 process**, ~78 MB RAM (vs ~180–270 MB across 7 WebView2 processes).
+  - Pure GPU rendering (DirectX 11 / DirectWrite, zero Chromium/WebView2).
+  - Dark & light themes, live `↓`/`↑` traffic speeds, Proxy / TUN mode switcher, Auto-Best node selection, concurrent server ping & sorting.
 - **Stable TUN mode (Whole-PC VPN)** out of the box:
   - Built-in `fake-ip` DNS with DoH/DoT (`1.1.1.1`, `dns.google`) and dedicated `proxy-server-nameserver` so proxy node domains stay resolved when TUN is active.
   - `stack: system`, `strict-route: true`, `mtu: 1400`, `ipv6: false`.
@@ -28,6 +32,11 @@ lord-of-the-traffic/
 │   ├── tun_config.yaml         # Base TUN & controller settings
 │   ├── sniffer_merge.yaml      # Profile merge template with sniffer
 │   └── rules_prepend.yaml      # LAN bypass + QUIC reject rules
+├── gpui-client/                # Native Rust + GPUI desktop client (8.8 MB, zero WebView2)
+│   ├── Cargo.toml
+│   └── src/
+│       ├── main.rs
+│       └── mihomo.rs
 ├── scripts/
 │   ├── build-widget.ps1        # Builds LordOfTheTrafficWidget.exe via .NET Framework csc.exe
 │   └── apply-configs.ps1       # Applies optimized TUN/DNS configs to %APPDATA%

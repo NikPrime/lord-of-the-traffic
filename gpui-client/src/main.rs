@@ -1,0 +1,869 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod mihomo;
+
+use gpui::{
+    div, prelude::*, px, rgb, rgba, size, App, Application, Bounds, BoxShadow, Context,
+    FontWeight, MouseButton, Render, SharedString, Window, WindowBounds, WindowOptions,
+};
+use mihomo::{
+    fetch_proxies, format_speed, is_proxy_enabled, is_tun_enabled, read_active_profile_name,
+    select_proxy, set_proxy_enabled, set_tun_enabled, spawn_traffic_stream, test_delay,
+    ServerRow, TrafficStats,
+};
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectionMode {
+    Proxy,
+    Tun,
+}
+
+struct SharedDelays {
+    map: Mutex<HashMap<String, i32>>,
+    testing_all: Mutex<bool>,
+}
+
+struct LordOfTheTrafficApp {
+    is_dark: bool,
+    profile_name: String,
+    group_name: String,
+    current_server: String,
+    servers: Vec<ServerRow>,
+    delays: Arc<SharedDelays>,
+    sort_by_ping: bool,
+    auto_best: bool,
+    preferred_mode: ConnectionMode,
+    tun_on: bool,
+    proxy_on: bool,
+    connect_pending: bool,
+    traffic: Arc<TrafficStats>,
+}
+
+impl LordOfTheTrafficApp {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let traffic = TrafficStats::new();
+        spawn_traffic_stream(traffic.clone());
+
+        let tun_on = is_tun_enabled();
+        let proxy_on = is_proxy_enabled();
+        let preferred_mode = if tun_on {
+            ConnectionMode::Tun
+        } else {
+            ConnectionMode::Proxy
+        };
+
+        let snapshot = fetch_proxies().unwrap_or_default();
+        let mut initial_delays = HashMap::new();
+        for s in &snapshot.servers {
+            if s.delay > 0 {
+                initial_delays.insert(s.name.clone(), s.delay);
+            }
+        }
+
+        let delays = Arc::new(SharedDelays {
+            map: Mutex::new(initial_delays),
+            testing_all: Mutex::new(false),
+        });
+
+        // Periodic UI refresh for live traffic & external state sync (widget / app)
+        cx.spawn(async move |this, cx| {
+            let mut ticks: u32 = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                ticks = ticks.wrapping_add(1);
+
+                let tun = is_tun_enabled();
+                let proxy = is_proxy_enabled();
+                let maybe_snap = if ticks % 6 == 0 {
+                    fetch_proxies()
+                } else {
+                    None
+                };
+
+                let ok = this.update(cx, |app, cx| {
+                    app.tun_on = tun;
+                    app.proxy_on = proxy;
+                    if tun && !proxy {
+                        app.preferred_mode = ConnectionMode::Tun;
+                    } else if proxy && !tun {
+                        app.preferred_mode = ConnectionMode::Proxy;
+                    }
+                    if let Some(snap) = maybe_snap {
+                        if !snap.group_name.is_empty() {
+                            app.group_name = snap.group_name;
+                            app.current_server = snap.current_server;
+                            if !snap.servers.is_empty() {
+                                app.servers = snap.servers;
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            is_dark: true,
+            profile_name: read_active_profile_name(),
+            group_name: snapshot.group_name,
+            current_server: snapshot.current_server,
+            servers: snapshot.servers,
+            delays,
+            sort_by_ping: true,
+            auto_best: true,
+            preferred_mode,
+            tun_on,
+            proxy_on,
+            connect_pending: false,
+            traffic,
+        }
+    }
+
+    fn is_connected(&self) -> bool {
+        self.tun_on || self.proxy_on
+    }
+
+    fn toggle_connection(&mut self, cx: &mut Context<Self>) {
+        if self.connect_pending {
+            return;
+        }
+        self.connect_pending = true;
+        cx.notify();
+
+        let disconnect = self.is_connected();
+        let mode = self.preferred_mode;
+        let auto_best = self.auto_best;
+        let group = self.group_name.clone();
+        let servers: Vec<String> = self.servers.iter().map(|s| s.name.clone()).collect();
+        let delays = self.delays.clone();
+
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    if disconnect {
+                        set_tun_enabled(false);
+                        set_proxy_enabled(false);
+                        None
+                    } else {
+                        let mut best_server: Option<String> = None;
+                        if auto_best && !group.is_empty() && !servers.is_empty() {
+                            // Use cached delays if available, else quick-check first 6
+                            let cached = delays.map.lock().unwrap().clone();
+                            let mut best: Option<(String, i32)> = None;
+                            for name in &servers {
+                                if let Some(&d) = cached.get(name) {
+                                    if d > 0 && best.as_ref().map(|b| d < b.1).unwrap_or(true) {
+                                        best = Some((name.clone(), d));
+                                    }
+                                }
+                            }
+                            if let Some((bname, _)) = best {
+                                select_proxy(&group, &bname);
+                                best_server = Some(bname);
+                            }
+                        }
+                        match mode {
+                            ConnectionMode::Tun => {
+                                set_proxy_enabled(false);
+                                set_tun_enabled(true);
+                            }
+                            ConnectionMode::Proxy => {
+                                set_tun_enabled(false);
+                                set_proxy_enabled(true);
+                            }
+                        }
+                        best_server
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.tun_on = is_tun_enabled();
+                app.proxy_on = is_proxy_enabled();
+                if let Some(name) = picked {
+                    app.current_server = name;
+                }
+                app.connect_pending = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_mode(&mut self, mode: ConnectionMode, cx: &mut Context<Self>) {
+        self.preferred_mode = mode;
+        if self.is_connected() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .spawn(async move {
+                        match mode {
+                            ConnectionMode::Tun => {
+                                set_proxy_enabled(false);
+                                set_tun_enabled(true);
+                            }
+                            ConnectionMode::Proxy => {
+                                set_tun_enabled(false);
+                                set_proxy_enabled(true);
+                            }
+                        }
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    app.tun_on = is_tun_enabled();
+                    app.proxy_on = is_proxy_enabled();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn select_server(&mut self, server_name: String, cx: &mut Context<Self>) {
+        let group = self.group_name.clone();
+        if group.is_empty() {
+            return;
+        }
+        self.current_server = server_name.clone();
+        cx.notify();
+
+        std::thread::spawn(move || {
+            select_proxy(&group, &server_name);
+        });
+    }
+
+    fn test_single_delay(&mut self, server_name: String, cx: &mut Context<Self>) {
+        let delays = self.delays.clone();
+        {
+            delays.map.lock().unwrap().insert(server_name.clone(), -2);
+        }
+        cx.notify();
+
+        std::thread::spawn(move || {
+            let ms = test_delay(&server_name);
+            delays.map.lock().unwrap().insert(server_name, ms);
+        });
+    }
+
+    fn test_all_delays(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut flag = self.delays.testing_all.lock().unwrap();
+            if *flag {
+                return;
+            }
+            *flag = true;
+        }
+        let servers: Vec<String> = self.servers.iter().map(|s| s.name.clone()).collect();
+        let delays = self.delays.clone();
+        {
+            let mut map = delays.map.lock().unwrap();
+            for s in &servers {
+                map.insert(s.clone(), -2);
+            }
+        }
+        cx.notify();
+
+        std::thread::spawn(move || {
+            let mut handles = Vec::new();
+            for chunk in servers.chunks(6) {
+                let batch = chunk.to_vec();
+                let d = delays.clone();
+                handles.push(std::thread::spawn(move || {
+                    for name in batch {
+                        let ms = test_delay(&name);
+                        d.map.lock().unwrap().insert(name, ms);
+                    }
+                }));
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+            *delays.testing_all.lock().unwrap() = false;
+        });
+    }
+
+    fn sorted_servers(&self) -> Vec<(ServerRow, i32)> {
+        let map = self.delays.map.lock().unwrap();
+        let mut list: Vec<(ServerRow, i32)> = self
+            .servers
+            .iter()
+            .map(|s| {
+                let d = map.get(&s.name).copied().unwrap_or(s.delay);
+                (s.clone(), d)
+            })
+            .collect();
+        if self.sort_by_ping {
+            list.sort_by_key(|(_, d)| if *d > 0 { *d } else { 999_999 });
+        }
+        list
+    }
+}
+
+impl Render for LordOfTheTrafficApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = self.is_dark;
+        let connected = self.is_connected();
+
+        let bg_color = if dark { rgb(0x0f1117) } else { rgb(0xf5f7fa) };
+        let card_bg = if dark { rgba(0xffffff0a) } else { rgb(0xffffff) };
+        let card_border = if dark { rgba(0xffffff14) } else { rgba(0x0f172a14) };
+        let text_primary = if dark { rgb(0xe2e8f0) } else { rgb(0x0f172a) };
+        let text_secondary = if dark { rgb(0x94a3b8) } else { rgb(0x64748b) };
+        let emerald = rgb(0x10b981);
+        let indigo = rgb(0x6366f1);
+
+        let down_bps = self.traffic.down.load(Ordering::Relaxed);
+        let up_bps = self.traffic.up.load(Ordering::Relaxed);
+        let testing_all = *self.delays.testing_all.lock().unwrap();
+        let servers = self.sorted_servers();
+
+        let power_bg = if connected {
+            emerald
+        } else if dark {
+            rgb(0x1a1e2a)
+        } else {
+            rgb(0xffffff)
+        };
+        let power_border = if connected {
+            rgba(0x34d399cc)
+        } else if dark {
+            rgba(0xffffff24)
+        } else {
+            rgba(0x0f172a20)
+        };
+        let power_shadow = if connected {
+            BoxShadow {
+                color: rgba(0x10b98170).into(),
+                offset: gpui::point(px(0.0), px(0.0)),
+                blur_radius: px(36.0),
+                spread_radius: px(4.0),
+            }
+        } else {
+            BoxShadow {
+                color: rgba(0x00000055).into(),
+                offset: gpui::point(px(0.0), px(10.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+            }
+        };
+
+        let status_label = if self.connect_pending {
+            "ЖДЁМ..."
+        } else if connected {
+            "ПОДКЛЮЧЕНО"
+        } else {
+            "ПОДКЛЮЧИТЬ"
+        };
+
+        // Header
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(20.0))
+            .pt(px(14.0))
+            .pb(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .w(px(34.0))
+                            .h(px(34.0))
+                            .rounded(px(10.0))
+                            .bg(if connected { emerald } else { indigo })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(0xffffff))
+                            .text_size(px(17.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child("⚡"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .text_color(text_primary)
+                                    .child("Lord of the traffic"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(text_secondary)
+                                    .child(SharedString::from(self.profile_name.clone())),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("theme-toggle")
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded(px(10.0))
+                            .bg(card_bg)
+                            .border_1()
+                            .border_color(card_border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(text_primary)
+                            .text_size(px(14.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _, _, cx| {
+                                    app.is_dark = !app.is_dark;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(if dark { "☀" } else { "☾" }),
+                    ),
+            );
+
+        // Hero Connect Section
+        let hero = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px(px(20.0))
+            .pt(px(10.0))
+            .pb(px(14.0))
+            .child(
+                // Big Round Power Button
+                div()
+                    .id("power-btn")
+                    .w(px(148.0))
+                    .h(px(148.0))
+                    .rounded_full()
+                    .bg(power_bg)
+                    .border_3()
+                    .border_color(power_border)
+                    .shadow(vec![power_shadow])
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .cursor_pointer()
+                    .mb(px(14.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, _, _, cx| app.toggle_connection(cx)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(46.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if connected { rgb(0xffffff) } else { text_primary })
+                            .child("⏻"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if connected {
+                                rgba(0xffffffea)
+                            } else {
+                                text_secondary
+                            })
+                            .child(status_label),
+                    ),
+            )
+            .child(
+                // Active server name
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if connected { emerald } else { text_secondary })
+                    .mb(px(4.0))
+                    .child(SharedString::from(if self.current_server.is_empty() {
+                        "Выберите сервер ниже".to_string()
+                    } else {
+                        self.current_server.clone()
+                    })),
+            )
+            .child(
+                // Live Traffic Row (hidden when disconnected, no hint text)
+                div()
+                    .h(px(20.0))
+                    .mb(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .when(connected, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(text_secondary)
+                                .child(SharedString::from(format!("↓ {}", format_speed(down_bps)))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(text_secondary)
+                                .child(SharedString::from(format!("↑ {}", format_speed(up_bps)))),
+                        )
+                    }),
+            )
+            .child(
+                // Mode Pill (Proxy / TUN) + Auto Best
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .p(px(3.0))
+                            .rounded(px(12.0))
+                            .bg(card_bg)
+                            .border_1()
+                            .border_color(card_border)
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .id("mode-proxy")
+                                    .px(px(14.0))
+                                    .py(px(6.0))
+                                    .rounded(px(9.0))
+                                    .cursor_pointer()
+                                    .bg(if self.preferred_mode == ConnectionMode::Proxy {
+                                        rgba(0x10b98133)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .text_color(if self.preferred_mode == ConnectionMode::Proxy {
+                                        emerald
+                                    } else {
+                                        text_secondary
+                                    })
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|app, _, _, cx| {
+                                            app.set_mode(ConnectionMode::Proxy, cx);
+                                        }),
+                                    )
+                                    .child("Proxy"),
+                            )
+                            .child(
+                                div()
+                                    .id("mode-tun")
+                                    .px(px(14.0))
+                                    .py(px(6.0))
+                                    .rounded(px(9.0))
+                                    .cursor_pointer()
+                                    .bg(if self.preferred_mode == ConnectionMode::Tun {
+                                        rgba(0x10b98133)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .text_color(if self.preferred_mode == ConnectionMode::Tun {
+                                        emerald
+                                    } else {
+                                        text_secondary
+                                    })
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|app, _, _, cx| {
+                                            app.set_mode(ConnectionMode::Tun, cx);
+                                        }),
+                                    )
+                                    .child("TUN (весь ПК)"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("auto-best")
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(12.0))
+                            .cursor_pointer()
+                            .bg(if self.auto_best {
+                                rgba(0x10b98128)
+                            } else {
+                                card_bg
+                            })
+                            .border_1()
+                            .border_color(if self.auto_best {
+                                rgba(0x10b98188)
+                            } else {
+                                card_border
+                            })
+                            .text_color(if self.auto_best {
+                                emerald
+                            } else {
+                                text_secondary
+                            })
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _, _, cx| {
+                                    app.auto_best = !app.auto_best;
+                                    cx.notify();
+                                }),
+                            )
+                            .child("★ Авто: лучший"),
+                    ),
+            );
+
+        // Servers Toolbar
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(20.0))
+            .mb(px(8.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_secondary)
+                    .child(SharedString::from(format!("Серверы ({})", servers.len()))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("ping-all")
+                            .px(px(12.0))
+                            .py(px(5.0))
+                            .rounded(px(10.0))
+                            .bg(card_bg)
+                            .border_1()
+                            .border_color(card_border)
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_primary)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _, _, cx| app.test_all_delays(cx)),
+                            )
+                            .child(if testing_all { "Пинг..." } else { "Пинг" }),
+                    )
+                    .child(
+                        div()
+                            .id("sort-ping")
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(10.0))
+                            .bg(if self.sort_by_ping {
+                                rgba(0x10b98124)
+                            } else {
+                                card_bg
+                            })
+                            .border_1()
+                            .border_color(if self.sort_by_ping {
+                                emerald
+                            } else {
+                                card_border
+                            })
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if self.sort_by_ping {
+                                emerald
+                            } else {
+                                text_secondary
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _, _, cx| {
+                                    app.sort_by_ping = !app.sort_by_ping;
+                                    cx.notify();
+                                }),
+                            )
+                            .child("↕ Пинг"),
+                    ),
+            );
+
+        // Scrollable Server List
+        let mut list_el = div()
+            .id("server-list")
+            .flex_1()
+            .overflow_y_scroll()
+            .px(px(20.0))
+            .pb(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
+
+        for (idx, (srv, delay)) in servers.into_iter().enumerate() {
+            let is_selected = srv.name == self.current_server;
+            let name_for_select = srv.name.clone();
+            let name_for_ping = srv.name.clone();
+
+            let (delay_text, delay_color) = if delay == -2 {
+                ("...".to_string(), text_secondary)
+            } else if delay == -1 {
+                ("Пинг".to_string(), text_secondary)
+            } else if delay == 0 || delay >= 100_000 {
+                ("Таймаут".to_string(), rgb(0xef4444))
+            } else if delay < 200 {
+                (format!("{delay} мс"), rgb(0x22c55e))
+            } else if delay < 450 {
+                (format!("{delay} мс"), rgb(0xf59e0b))
+            } else {
+                (format!("{delay} мс"), rgb(0xef4444))
+            };
+
+            let row = div()
+                .id(("srv", idx))
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(px(12.0))
+                .bg(if is_selected {
+                    rgba(0x10b98122)
+                } else {
+                    card_bg
+                })
+                .border_1()
+                .border_color(if is_selected {
+                    rgba(0x10b9818c)
+                } else {
+                    card_border
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, _, cx| {
+                        app.select_server(name_for_select.clone(), cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .w(px(10.0))
+                                .h(px(10.0))
+                                .rounded_full()
+                                .bg(if is_selected {
+                                    emerald
+                                } else if dark {
+                                    rgba(0xffffff33)
+                                } else {
+                                    rgba(0x0f172a33)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(if is_selected {
+                                            FontWeight::BOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if is_selected { emerald } else { text_primary })
+                                        .child(SharedString::from(srv.name)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(text_secondary)
+                                        .child(SharedString::from(srv.kind)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(("ping", idx))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(8.0))
+                        .bg(if dark {
+                            rgba(0xffffff0c)
+                        } else {
+                            rgba(0x0f172a0a)
+                        })
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(delay_color)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |app, _, _, cx| {
+                                cx.stop_propagation();
+                                app.test_single_delay(name_for_ping.clone(), cx);
+                            }),
+                        )
+                        .child(SharedString::from(delay_text)),
+                );
+
+            list_el = list_el.child(row);
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(bg_color)
+            .child(header)
+            .child(hero)
+            .child(toolbar)
+            .child(list_el)
+    }
+}
+
+fn main() {
+    Application::new().run(|cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(440.0), px(720.0)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Lord of the Traffic (GPUI)".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            |_, cx| cx.new(LordOfTheTrafficApp::new),
+        )
+        .unwrap();
+        cx.activate(true);
+    });
+}
