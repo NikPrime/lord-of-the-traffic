@@ -1,21 +1,37 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod mihomo;
+mod tray;
 
 use gpui::{
     div, point, prelude::*, px, rgb, rgba, size, App, Application, Bounds, BoxShadow, Context,
-    FontWeight, MouseButton, Render, SharedString, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, Render, SharedString, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use mihomo::{
-    fetch_proxies, format_speed, is_proxy_enabled, is_tun_enabled, read_active_profile_name,
+    activate_profile, fetch_proxies, format_speed, import_profile_from_file,
+    import_profile_from_url, is_proxy_enabled, is_tun_enabled, list_profiles, load_settings,
+    open_config_folder, pick_yaml_file_dialog, read_active_profile_name, save_settings,
     select_proxy, set_proxy_enabled, set_tun_enabled, spawn_traffic_stream, test_delay,
-    ServerRow, TrafficStats,
+    AppSettings, ProfileEntry, ServerRow, TrafficStats,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tray::{remove_tray_icon, spawn_tray, TrayCommand};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumThreadWindows, GetAncestor, GetCursorPos, GetWindowLongW, GetWindowRect,
+    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT,
+    GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+    SW_RESTORE, SW_SHOW, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP, WS_THICKFRAME,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnectionMode {
@@ -23,12 +39,117 @@ enum ConnectionMode {
     Tun,
 }
 
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+
+unsafe extern "system" fn capture_main_hwnd_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w > 300 && h > 400 {
+            MAIN_HWND.store(hwnd as isize, Ordering::Relaxed);
+        }
+    }
+    1
+}
+
+fn capture_main_hwnd() {
+    unsafe {
+        let tid = GetCurrentThreadId();
+        EnumThreadWindows(tid, Some(capture_main_hwnd_cb), 0);
+    }
+}
+
+fn hide_main_window() {
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw != 0 {
+        unsafe {
+            ShowWindow(raw as HWND, SW_HIDE);
+        }
+    }
+}
+
+fn show_main_window() {
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw != 0 {
+        unsafe {
+            let hwnd = raw as HWND;
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+unsafe extern "system" fn strip_widget_border_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w > 0 && w <= 220 && h > 0 && h <= 240 {
+            let color_none: u32 = 0xFFFFFFFE;
+            let corner_none: u32 = 1;
+            unsafe {
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                let clean_style =
+                    (style & !(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME)) | WS_POPUP;
+                SetWindowLongW(hwnd, GWL_STYLE, clean_style as i32);
+
+                DwmSetWindowAttribute(
+                    hwnd,
+                    34,
+                    &color_none as *const u32 as *const _,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                DwmSetWindowAttribute(
+                    hwnd,
+                    33,
+                    &corner_none as *const u32 as *const _,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+
+                let mut r2 = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                if GetWindowRect(hwnd, &mut r2) != 0 {
+                    let rw = r2.right - r2.left;
+                    let rh = r2.bottom - r2.top;
+                    let dpi = GetDpiForWindow(hwnd);
+                    let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+                    let diam = (44.0 * scale).round() as i32;
+                    let rgn = CreateRoundRectRgn(0, 0, rw + 1, rh + 1, diam, diam);
+                    if !rgn.is_null() {
+                        SetWindowRgn(hwnd, rgn, 1);
+                    }
+                }
+            }
+        }
+    }
+    1
+}
+
+fn strip_widget_dwm_border() {
+    unsafe {
+        let tid = GetCurrentThreadId();
+        EnumThreadWindows(tid, Some(strip_widget_border_cb), 0);
+    }
+}
+
 struct SharedState {
     tun_on: AtomicBool,
     proxy_on: AtomicBool,
     connect_pending: AtomicBool,
     widget_visible: AtomicBool,
+    delays_dirty: AtomicBool,
     preferred_mode: Mutex<ConnectionMode>,
+    settings: Mutex<AppSettings>,
     delays: Mutex<HashMap<String, i32>>,
     testing_all: Mutex<bool>,
     traffic: Arc<TrafficStats>,
@@ -45,82 +166,18 @@ impl SharedState {
 
     fn set_mode_pref(&self, m: ConnectionMode) {
         *self.preferred_mode.lock().unwrap() = m;
+        let mut s = self.settings.lock().unwrap();
+        s.preferred_mode = match m {
+            ConnectionMode::Tun => "tun".to_string(),
+            ConnectionMode::Proxy => "proxy".to_string(),
+        };
+        save_settings(&s);
     }
-}
 
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetAncestor, GetCursorPos, GetWindowLongW, GetWindowRect, SetWindowLongW,
-    SetWindowPos, WindowFromPoint, GA_ROOT, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP,
-    WS_THICKFRAME,
-};
-
-unsafe extern "system" fn strip_widget_border_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
-        let w = rect.right - rect.left;
-        let h = rect.bottom - rect.top;
-        // Match only the small floating widget window (not the 440x720 main window)
-        if w > 0 && w <= 220 && h > 0 && h <= 240 {
-            let color_none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE
-            let corner_none: u32 = 1; // DWMWCP_DONOTROUND
-            unsafe {
-                // Remove any Win32 border/caption/thickframe that draws the 1px white top line
-                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-                let clean_style =
-                    (style & !(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME)) | WS_POPUP;
-                SetWindowLongW(hwnd, GWL_STYLE, clean_style as i32);
-
-                DwmSetWindowAttribute(
-                    hwnd,
-                    34, // DWMWA_BORDER_COLOR
-                    &color_none as *const u32 as *const _,
-                    std::mem::size_of::<u32>() as u32,
-                );
-                DwmSetWindowAttribute(
-                    hwnd,
-                    33, // DWMWA_WINDOW_CORNER_PREFERENCE
-                    &corner_none as *const u32 as *const _,
-                    std::mem::size_of::<u32>() as u32,
-                );
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
-
-                // Clip window to exact 22px rounded rectangle (scaled by DPI) so no square corners show
-                let mut r2 = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                if GetWindowRect(hwnd, &mut r2) != 0 {
-                    let rw = r2.right - r2.left;
-                    let rh = r2.bottom - r2.top;
-                    let dpi = GetDpiForWindow(hwnd);
-                    let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
-                    let diam = (44.0 * scale).round() as i32; // 2 * 22px corner radius
-                    let rgn = CreateRoundRectRgn(0, 0, rw + 1, rh + 1, diam, diam);
-                    if !rgn.is_null() {
-                        SetWindowRgn(hwnd, rgn, 1);
-                    }
-                }
-            }
-        }
-    }
-    1
-}
-
-fn strip_widget_dwm_border() {
-    unsafe {
-        let tid = GetCurrentThreadId();
-        EnumThreadWindows(tid, Some(strip_widget_border_cb), 0);
+    fn persist_settings(&self, f: impl FnOnce(&mut AppSettings)) {
+        let mut s = self.settings.lock().unwrap();
+        f(&mut s);
+        save_settings(&s);
     }
 }
 
@@ -214,9 +271,25 @@ impl FloatingWidgetView {
         let was_active = self.drag.active;
         let was_moved = self.drag.moved;
         let was_power = self.drag.on_power;
+        let hwnd = self.drag.hwnd;
         self.drag.active = false;
         self.drag.moved = false;
-        if was_active && !was_moved && was_power {
+
+        if was_moved && !hwnd.is_null() {
+            unsafe {
+                let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                if GetWindowRect(hwnd, &mut rect) != 0 {
+                    let dpi = GetDpiForWindow(hwnd);
+                    let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+                    let lx = (rect.left as f32 / scale).round() as i32;
+                    let ly = (rect.top as f32 / scale).round() as i32;
+                    self.shared.persist_settings(|s| {
+                        s.widget_x = Some(lx);
+                        s.widget_y = Some(ly);
+                    });
+                }
+            }
+        } else if was_active && !was_moved && was_power {
             self.toggle_vpn(cx);
         }
     }
@@ -313,7 +386,6 @@ impl Render for FloatingWidgetView {
                     .items_center()
                     .justify_center()
                     .gap(px(6.0))
-                    // Drag anywhere on card (click-vs-drag)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view, _, _, _| view.begin_drag(false)),
@@ -327,7 +399,6 @@ impl Render for FloatingWidgetView {
                         MouseButton::Left,
                         cx.listener(|view, _, _, cx| view.end_drag(cx)),
                     )
-                    // Subtle hide button in top-right corner
                     .child(
                         div()
                             .id("widget-hide")
@@ -350,13 +421,13 @@ impl Render for FloatingWidgetView {
                                 cx.listener(|view, _, window, cx| {
                                     cx.stop_propagation();
                                     view.shared.widget_visible.store(false, Ordering::Relaxed);
+                                    view.shared.persist_settings(|s| s.widget_visible = false);
                                     window.remove_window();
                                     cx.refresh_windows();
                                 }),
                             )
                             .child("—"),
                     )
-                    // Circular Power Button
                     .child(
                         div()
                             .id("widget-power")
@@ -366,11 +437,7 @@ impl Render for FloatingWidgetView {
                             .rounded_full()
                             .bg(if connected { emerald } else { rgb(0x1a1e2b) })
                             .border_3()
-                            .border_color(if connected {
-                                rgb(0x34d399)
-                            } else {
-                                gold
-                            })
+                            .border_color(if connected { rgb(0x34d399) } else { gold })
                             .shadow(vec![ring_glow])
                             .flex()
                             .items_center()
@@ -392,7 +459,6 @@ impl Render for FloatingWidgetView {
                             )
                             .child("⏻"),
                     )
-                    // Status Row
                     .child(
                         div()
                             .flex()
@@ -429,13 +495,21 @@ fn open_floating_widget(
     shared: Arc<SharedState>,
     cx: &mut App,
 ) -> Option<WindowHandle<FloatingWidgetView>> {
-    let origin = cx
-        .primary_display()
-        .map(|d| {
-            let b = d.bounds();
-            point(b.origin.x + b.size.width - px(114.0), b.origin.y + px(38.0))
-        })
-        .unwrap_or_else(|| point(px(1780.0), px(38.0)));
+    let saved_pos = {
+        let s = shared.settings.lock().unwrap();
+        s.widget_x.zip(s.widget_y)
+    };
+
+    let origin = if let Some((x, y)) = saved_pos {
+        point(px(x as f32), px(y as f32))
+    } else {
+        cx.primary_display()
+            .map(|d| {
+                let b = d.bounds();
+                point(b.origin.x + b.size.width - px(114.0), b.origin.y + px(38.0))
+            })
+            .unwrap_or_else(|| point(px(1780.0), px(38.0)))
+    };
 
     let bounds = Bounds {
         origin,
@@ -465,9 +539,14 @@ fn open_floating_widget(
 struct LordOfTheTrafficApp {
     is_dark: bool,
     profile_name: String,
+    profiles: Vec<ProfileEntry>,
+    configs_open: bool,
+    config_notice: Option<String>,
     group_name: String,
     current_server: String,
     servers: Vec<ServerRow>,
+    search_query: String,
+    search_focus: FocusHandle,
     shared: Arc<SharedState>,
     widget_handle: Option<WindowHandle<FloatingWidgetView>>,
     sort_by_ping: bool,
@@ -478,8 +557,11 @@ impl LordOfTheTrafficApp {
     fn new(
         shared: Arc<SharedState>,
         widget_handle: Option<WindowHandle<FloatingWidgetView>>,
+        tray_rx: mpsc::Receiver<TrayCommand>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let initial_settings = shared.settings.lock().unwrap().clone();
         let snapshot = fetch_proxies().unwrap_or_default();
         {
             let mut map = shared.delays.lock().unwrap();
@@ -490,61 +572,128 @@ impl LordOfTheTrafficApp {
             }
         }
 
-        // Periodic UI refresh for live traffic & external state sync
+        // Hide to tray instead of quitting when clicking X on main window
+        window.on_window_should_close(cx, |_window, _cx| {
+            capture_main_hwnd();
+            hide_main_window();
+            false
+        });
+
+        let search_focus = cx.focus_handle();
+
+        // Low-overhead background loop: handles tray commands + zero-CPU idle refresh
         let poll_shared = shared.clone();
         cx.spawn(async move |this, cx| {
             let mut ticks: u32 = 0;
+            let mut last_tun = poll_shared.tun_on.load(Ordering::Relaxed);
+            let mut last_proxy = poll_shared.proxy_on.load(Ordering::Relaxed);
+            let mut last_down: u64 = 0;
+            let mut last_up: u64 = 0;
+            let mut last_testing = false;
+
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(500))
+                    .timer(Duration::from_millis(250))
                     .await;
                 ticks = ticks.wrapping_add(1);
 
-                let tun = is_tun_enabled();
-                let proxy = is_proxy_enabled();
-                let maybe_snap = if ticks % 6 == 0 {
-                    fetch_proxies()
-                } else {
-                    None
-                };
-
-                poll_shared.tun_on.store(tun, Ordering::Relaxed);
-                poll_shared.proxy_on.store(proxy, Ordering::Relaxed);
-                if tun && !proxy {
-                    poll_shared.set_mode_pref(ConnectionMode::Tun);
-                } else if proxy && !tun {
-                    poll_shared.set_mode_pref(ConnectionMode::Proxy);
-                }
-
-                let ok = this.update(cx, |app, cx| {
-                    if let Some(snap) = maybe_snap {
-                        if !snap.group_name.is_empty() {
-                            app.group_name = snap.group_name;
-                            app.current_server = snap.current_server;
-                            if !snap.servers.is_empty() {
-                                app.servers = snap.servers;
-                            }
+                // Drain tray commands immediately
+                while let Ok(cmd) = tray_rx.try_recv() {
+                    match cmd {
+                        TrayCommand::ShowMain => show_main_window(),
+                        TrayCommand::ToggleWidget => {
+                            let _ = this.update(cx, |app, cx| app.toggle_widget(cx));
+                        }
+                        TrayCommand::ToggleVpn => {
+                            let _ = this.update(cx, |app, cx| app.toggle_connection(cx));
+                        }
+                        TrayCommand::ExitApp => {
+                            remove_tray_icon();
+                            let _ = cx.update(|cx| cx.quit());
+                            return;
                         }
                     }
-                    cx.refresh_windows();
-                });
-                if ok.is_err() {
-                    break;
+                }
+
+                // Every 500ms check state/traffic; repaint ONLY when something actually changed
+                if ticks % 2 == 0 {
+                    let tun = is_tun_enabled();
+                    let proxy = is_proxy_enabled();
+                    let down = poll_shared.traffic.down.load(Ordering::Relaxed);
+                    let up = poll_shared.traffic.up.load(Ordering::Relaxed);
+                    let testing = *poll_shared.testing_all.lock().unwrap();
+                    let delays_dirty = poll_shared.delays_dirty.swap(false, Ordering::Relaxed);
+
+                    let maybe_snap = if ticks % 12 == 0 {
+                        fetch_proxies()
+                    } else {
+                        None
+                    };
+
+                    let state_changed = tun != last_tun || proxy != last_proxy;
+                    let traffic_changed = (tun || proxy) && (down != last_down || up != last_up);
+                    let testing_changed = testing != last_testing || delays_dirty;
+
+                    last_tun = tun;
+                    last_proxy = proxy;
+                    last_down = down;
+                    last_up = up;
+                    last_testing = testing;
+
+                    if state_changed {
+                        poll_shared.tun_on.store(tun, Ordering::Relaxed);
+                        poll_shared.proxy_on.store(proxy, Ordering::Relaxed);
+                        if tun && !proxy {
+                            poll_shared.set_mode_pref(ConnectionMode::Tun);
+                        } else if proxy && !tun {
+                            poll_shared.set_mode_pref(ConnectionMode::Proxy);
+                        }
+                    }
+
+                    if state_changed || traffic_changed || testing_changed || maybe_snap.is_some() {
+                        let ok = this.update(cx, |app, cx| {
+                            let mut snap_changed = false;
+                            if let Some(snap) = maybe_snap {
+                                if !snap.group_name.is_empty()
+                                    && (snap.current_server != app.current_server
+                                        || snap.servers.len() != app.servers.len())
+                                {
+                                    app.group_name = snap.group_name;
+                                    app.current_server = snap.current_server;
+                                    if !snap.servers.is_empty() {
+                                        app.servers = snap.servers;
+                                    }
+                                    snap_changed = true;
+                                }
+                            }
+                            if state_changed || traffic_changed || testing_changed || snap_changed {
+                                cx.refresh_windows();
+                            }
+                        });
+                        if ok.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
         })
         .detach();
 
         Self {
-            is_dark: true,
+            is_dark: initial_settings.is_dark,
             profile_name: read_active_profile_name(),
+            profiles: list_profiles(),
+            configs_open: false,
+            config_notice: None,
             group_name: snapshot.group_name,
             current_server: snapshot.current_server,
             servers: snapshot.servers,
+            search_query: String::new(),
+            search_focus,
             shared,
             widget_handle,
-            sort_by_ping: true,
-            auto_best: true,
+            sort_by_ping: initial_settings.sort_by_ping,
+            auto_best: initial_settings.auto_best,
         }
     }
 
@@ -557,8 +706,10 @@ impl LordOfTheTrafficApp {
                 });
             }
             self.shared.widget_visible.store(false, Ordering::Relaxed);
+            self.shared.persist_settings(|s| s.widget_visible = false);
         } else {
             self.widget_handle = open_floating_widget(self.shared.clone(), cx);
+            self.shared.persist_settings(|s| s.widget_visible = true);
         }
         cx.notify();
     }
@@ -679,6 +830,7 @@ impl LordOfTheTrafficApp {
         std::thread::spawn(move || {
             let ms = test_delay(&server_name);
             shared.delays.lock().unwrap().insert(server_name, ms);
+            shared.delays_dirty.store(true, Ordering::Relaxed);
         });
     }
 
@@ -709,6 +861,7 @@ impl LordOfTheTrafficApp {
                     for name in batch {
                         let ms = test_delay(&name);
                         s.delays.lock().unwrap().insert(name, ms);
+                        s.delays_dirty.store(true, Ordering::Relaxed);
                     }
                 }));
             }
@@ -716,14 +869,146 @@ impl LordOfTheTrafficApp {
                 let _ = h.join();
             }
             *shared.testing_all.lock().unwrap() = false;
+            shared.delays_dirty.store(true, Ordering::Relaxed);
         });
     }
 
-    fn sorted_servers(&self) -> Vec<(ServerRow, i32)> {
+    fn switch_profile(&mut self, profile: ProfileEntry, cx: &mut Context<Self>) {
+        self.config_notice = Some("Применяю конфиг...".to_string());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    activate_profile(&profile)?;
+                    std::thread::sleep(Duration::from_millis(350));
+                    Ok::<_, String>((profile.name, fetch_proxies()))
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok((name, snap)) => {
+                        app.profile_name = name;
+                        app.profiles = list_profiles();
+                        if let Some(s) = snap {
+                            app.group_name = s.group_name;
+                            app.current_server = s.current_server;
+                            app.servers = s.servers;
+                        }
+                        app.config_notice = Some("Конфиг активирован".to_string());
+                    }
+                    Err(e) => app.config_notice = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        let clip_text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        self.config_notice = Some("Скачиваю подписку...".to_string());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let entry = import_profile_from_url(&clip_text)?;
+                    std::thread::sleep(Duration::from_millis(350));
+                    Ok::<_, String>((entry.name, fetch_proxies()))
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok((name, snap)) => {
+                        app.profile_name = name;
+                        app.profiles = list_profiles();
+                        if let Some(s) = snap {
+                            app.group_name = s.group_name;
+                            app.current_server = s.current_server;
+                            app.servers = s.servers;
+                        }
+                        app.config_notice = Some("Подписка импортирована!".to_string());
+                    }
+                    Err(e) => app.config_notice = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_from_file(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let Some(path) = pick_yaml_file_dialog() else {
+                        return Ok(None);
+                    };
+                    let entry = import_profile_from_file(&path)?;
+                    std::thread::sleep(Duration::from_millis(350));
+                    Ok::<_, String>(Some((entry.name, fetch_proxies())))
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Some((name, snap))) => {
+                        app.profile_name = name;
+                        app.profiles = list_profiles();
+                        if let Some(s) = snap {
+                            app.group_name = s.group_name;
+                            app.current_server = s.current_server;
+                            app.servers = s.servers;
+                        }
+                        app.config_notice = Some("YAML-файл импортирован!".to_string());
+                    }
+                    Ok(None) => {}
+                    Err(e) => app.config_notice = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn handle_search_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        if key == "backspace" {
+            self.search_query.pop();
+            cx.notify();
+        } else if key == "escape" {
+            self.search_query.clear();
+            cx.notify();
+        } else if let Some(ref ch) = ev.keystroke.key_char {
+            if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt && !ch.is_empty() {
+                if ch.chars().all(|c| !c.is_control()) {
+                    self.search_query.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn filtered_sorted_servers(&self) -> Vec<(ServerRow, i32)> {
         let map = self.shared.delays.lock().unwrap();
+        let q = self.search_query.trim().to_lowercase();
         let mut list: Vec<(ServerRow, i32)> = self
             .servers
             .iter()
+            .filter(|s| {
+                q.is_empty()
+                    || s.name.to_lowercase().contains(&q)
+                    || s.kind.to_lowercase().contains(&q)
+            })
             .map(|s| {
                 let d = map.get(&s.name).copied().unwrap_or(s.delay);
                 (s.clone(), d)
@@ -737,12 +1022,13 @@ impl LordOfTheTrafficApp {
 }
 
 impl Render for LordOfTheTrafficApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark;
         let connected = self.shared.is_connected();
         let pending = self.shared.connect_pending.load(Ordering::Relaxed);
         let preferred_mode = self.shared.mode();
         let widget_on = self.shared.widget_visible.load(Ordering::Relaxed);
+        let search_focused = self.search_focus.is_focused(window);
 
         let bg_color = if dark { rgb(0x0f1117) } else { rgb(0xf5f7fa) };
         let card_bg = if dark { rgba(0xffffff0a) } else { rgb(0xffffff) };
@@ -755,7 +1041,7 @@ impl Render for LordOfTheTrafficApp {
         let down_bps = self.shared.traffic.down.load(Ordering::Relaxed);
         let up_bps = self.shared.traffic.up.load(Ordering::Relaxed);
         let testing_all = *self.shared.testing_all.lock().unwrap();
-        let servers = self.sorted_servers();
+        let servers = self.filtered_sorted_servers();
 
         let power_bg = if connected {
             emerald
@@ -845,7 +1131,44 @@ impl Render for LordOfTheTrafficApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("configs-toggle")
+                            .px(px(10.0))
+                            .h(px(32.0))
+                            .rounded(px(10.0))
+                            .bg(if self.configs_open {
+                                rgba(0x6366f130)
+                            } else {
+                                card_bg
+                            })
+                            .border_1()
+                            .border_color(if self.configs_open { indigo } else { card_border })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(if self.configs_open {
+                                text_primary
+                            } else {
+                                text_secondary
+                            })
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _, _, cx| {
+                                    app.configs_open = !app.configs_open;
+                                    if app.configs_open {
+                                        app.profiles = list_profiles();
+                                        app.config_notice = None;
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child("Конфиги"),
+                    )
                     .child(
                         div()
                             .id("widget-toggle")
@@ -895,6 +1218,8 @@ impl Render for LordOfTheTrafficApp {
                                 MouseButton::Left,
                                 cx.listener(|app, _, _, cx| {
                                     app.is_dark = !app.is_dark;
+                                    let d = app.is_dark;
+                                    app.shared.persist_settings(|s| s.is_dark = d);
                                     cx.notify();
                                 }),
                             )
@@ -902,19 +1227,171 @@ impl Render for LordOfTheTrafficApp {
                     ),
             );
 
+        // Configs Drawer (when open)
+        if self.configs_open {
+            let mut panel = div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .px(px(20.0))
+                .pb(px(16.0))
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("import-clip")
+                                .flex_1()
+                                .py(px(9.0))
+                                .rounded(px(10.0))
+                                .bg(rgba(0x10b98124))
+                                .border_1()
+                                .border_color(rgba(0x10b98188))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(emerald)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|app, _, _, cx| app.import_from_clipboard(cx)),
+                                )
+                                .child("📋 Из буфера (URL)"),
+                        )
+                        .child(
+                            div()
+                                .id("import-file")
+                                .px(px(12.0))
+                                .py(px(9.0))
+                                .rounded(px(10.0))
+                                .bg(card_bg)
+                                .border_1()
+                                .border_color(card_border)
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_primary)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|app, _, _, cx| app.import_from_file(cx)),
+                                )
+                                .child("Файл .yaml"),
+                        )
+                        .child(
+                            div()
+                                .id("open-dir")
+                                .px(px(10.0))
+                                .py(px(9.0))
+                                .rounded(px(10.0))
+                                .bg(card_bg)
+                                .border_1()
+                                .border_color(card_border)
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .text_color(text_secondary)
+                                .on_mouse_down(MouseButton::Left, |_, _, _| open_config_folder())
+                                .child("📁"),
+                        ),
+                );
+
+            if let Some(ref msg) = self.config_notice {
+                panel = panel.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(10.0))
+                        .bg(rgba(0x6366f122))
+                        .text_size(px(12.0))
+                        .text_color(text_primary)
+                        .child(SharedString::from(msg.clone())),
+                );
+            }
+
+            let mut plist = div()
+                .id("profiles-list")
+                .flex_1()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(6.0));
+
+            for (idx, p) in self.profiles.clone().into_iter().enumerate() {
+                let active = p.is_current;
+                let p_clone = p.clone();
+                plist = plist.child(
+                    div()
+                        .id(("prof", idx))
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .rounded(px(12.0))
+                        .bg(if active { rgba(0x10b98122) } else { card_bg })
+                        .border_1()
+                        .border_color(if active { rgba(0x10b98188) } else { card_border })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |app, _, _, cx| {
+                                app.switch_profile(p_clone.clone(), cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(if active { emerald } else { text_primary })
+                                        .child(SharedString::from(p.name)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(text_secondary)
+                                        .child(SharedString::from(p.file)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(if active { emerald } else { text_secondary })
+                                .child(if active { "Активен" } else { "Выбрать" }),
+                        ),
+                );
+            }
+
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(bg_color)
+                .child(header)
+                .child(panel.child(plist));
+        }
+
         // Hero Connect Section
         let hero = div()
             .flex()
             .flex_col()
             .items_center()
             .px(px(20.0))
-            .pt(px(10.0))
-            .pb(px(14.0))
+            .pt(px(8.0))
+            .pb(px(12.0))
             .child(
                 div()
                     .id("power-btn")
-                    .w(px(148.0))
-                    .h(px(148.0))
+                    .w(px(144.0))
+                    .h(px(144.0))
                     .rounded_full()
                     .bg(power_bg)
                     .border_3()
@@ -926,7 +1403,7 @@ impl Render for LordOfTheTrafficApp {
                     .justify_center()
                     .gap(px(4.0))
                     .cursor_pointer()
-                    .mb(px(14.0))
+                    .mb(px(12.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|app, _, _, cx| app.toggle_connection(cx)),
@@ -965,7 +1442,7 @@ impl Render for LordOfTheTrafficApp {
             .child(
                 div()
                     .h(px(20.0))
-                    .mb(px(10.0))
+                    .mb(px(8.0))
                     .flex()
                     .items_center()
                     .gap(px(16.0))
@@ -1083,6 +1560,8 @@ impl Render for LordOfTheTrafficApp {
                                 MouseButton::Left,
                                 cx.listener(|app, _, _, cx| {
                                     app.auto_best = !app.auto_best;
+                                    let ab = app.auto_best;
+                                    app.shared.persist_settings(|s| s.auto_best = ab);
                                     cx.notify();
                                 }),
                             )
@@ -1090,78 +1569,133 @@ impl Render for LordOfTheTrafficApp {
                     ),
             );
 
-        // Servers Toolbar
+        // Search + Ping + Sort Toolbar
+        let search_placeholder = format!("Поиск серверов ({})...", self.servers.len());
         let toolbar = div()
             .flex()
             .items_center()
-            .justify_between()
+            .gap(px(8.0))
             .px(px(20.0))
             .mb(px(8.0))
             .child(
                 div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(text_secondary)
-                    .child(SharedString::from(format!("Серверы ({})", servers.len()))),
+                    .id("search-box")
+                    .track_focus(&self.search_focus)
+                    .flex_1()
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .rounded(px(10.0))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(if search_focused { emerald } else { card_border })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, _, window, cx| {
+                            app.search_focus.focus(window);
+                            cx.notify();
+                        }),
+                    )
+                    .on_key_down(cx.listener(|app, ev: &KeyDownEvent, _, cx| {
+                        app.handle_search_key(ev, cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if self.search_query.is_empty() {
+                                text_secondary
+                            } else {
+                                text_primary
+                            })
+                            .child(SharedString::from(if self.search_query.is_empty() {
+                                search_placeholder
+                            } else if search_focused {
+                                format!("{}|", self.search_query)
+                            } else {
+                                self.search_query.clone()
+                            })),
+                    )
+                    .when(!self.search_query.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .id("search-clear")
+                                .px(px(4.0))
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .text_color(text_secondary)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|app, _, _, cx| {
+                                        cx.stop_propagation();
+                                        app.search_query.clear();
+                                        cx.notify();
+                                    }),
+                                )
+                                .child("×"),
+                        )
+                    }),
             )
             .child(
                 div()
+                    .id("ping-all")
+                    .h(px(34.0))
+                    .px(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(card_border)
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("ping-all")
-                            .px(px(12.0))
-                            .py(px(5.0))
-                            .rounded(px(10.0))
-                            .bg(card_bg)
-                            .border_1()
-                            .border_color(card_border)
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_primary)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|app, _, _, cx| app.test_all_delays(cx)),
-                            )
-                            .child(if testing_all { "Пинг..." } else { "Пинг" }),
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_primary)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, _, _, cx| app.test_all_delays(cx)),
                     )
-                    .child(
-                        div()
-                            .id("sort-ping")
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(10.0))
-                            .bg(if self.sort_by_ping {
-                                rgba(0x10b98124)
-                            } else {
-                                card_bg
-                            })
-                            .border_1()
-                            .border_color(if self.sort_by_ping {
-                                emerald
-                            } else {
-                                card_border
-                            })
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if self.sort_by_ping {
-                                emerald
-                            } else {
-                                text_secondary
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|app, _, _, cx| {
-                                    app.sort_by_ping = !app.sort_by_ping;
-                                    cx.notify();
-                                }),
-                            )
-                            .child("↕ Пинг"),
-                    ),
+                    .child(if testing_all { "Пинг..." } else { "Пинг" }),
+            )
+            .child(
+                div()
+                    .id("sort-ping")
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .rounded(px(10.0))
+                    .bg(if self.sort_by_ping {
+                        rgba(0x10b98124)
+                    } else {
+                        card_bg
+                    })
+                    .border_1()
+                    .border_color(if self.sort_by_ping {
+                        emerald
+                    } else {
+                        card_border
+                    })
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if self.sort_by_ping {
+                        emerald
+                    } else {
+                        text_secondary
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, _, _, cx| {
+                            app.sort_by_ping = !app.sort_by_ping;
+                            let sp = app.sort_by_ping;
+                            app.shared.persist_settings(|s| s.sort_by_ping = sp);
+                            cx.notify();
+                        }),
+                    )
+                    .child("↕"),
             );
 
         // Scrollable Server List
@@ -1306,29 +1840,44 @@ impl Render for LordOfTheTrafficApp {
 
 fn main() {
     Application::new().run(|cx: &mut App| {
+        let settings = load_settings();
         let traffic = TrafficStats::new();
         spawn_traffic_stream(traffic.clone());
+
+        let (tray_tx, tray_rx) = mpsc::channel();
+        spawn_tray(tray_tx);
 
         let tun_on = is_tun_enabled();
         let proxy_on = is_proxy_enabled();
         let preferred_mode = if tun_on {
             ConnectionMode::Tun
+        } else if proxy_on {
+            ConnectionMode::Proxy
+        } else if settings.preferred_mode == "tun" {
+            ConnectionMode::Tun
         } else {
             ConnectionMode::Proxy
         };
 
+        let show_widget = settings.widget_visible;
         let shared = Arc::new(SharedState {
             tun_on: AtomicBool::new(tun_on),
             proxy_on: AtomicBool::new(proxy_on),
             connect_pending: AtomicBool::new(false),
-            widget_visible: AtomicBool::new(true),
+            widget_visible: AtomicBool::new(show_widget),
+            delays_dirty: AtomicBool::new(false),
             preferred_mode: Mutex::new(preferred_mode),
+            settings: Mutex::new(settings),
             delays: Mutex::new(HashMap::new()),
             testing_all: Mutex::new(false),
             traffic,
         });
 
-        let widget_handle = open_floating_widget(shared.clone(), cx);
+        let widget_handle = if show_widget {
+            open_floating_widget(shared.clone(), cx)
+        } else {
+            None
+        };
 
         let bounds = Bounds::centered(None, size(px(440.0), px(720.0)), cx);
         cx.open_window(
@@ -1340,9 +1889,12 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|cx| LordOfTheTrafficApp::new(shared, widget_handle, cx)),
+            |window, cx| {
+                cx.new(|cx| LordOfTheTrafficApp::new(shared, widget_handle, tray_rx, window, cx))
+            },
         )
         .unwrap();
+        capture_main_hwnd();
         cx.activate(true);
     });
 }
