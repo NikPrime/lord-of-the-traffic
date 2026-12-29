@@ -3,8 +3,9 @@
 mod mihomo;
 
 use gpui::{
-    div, prelude::*, px, rgb, rgba, size, App, Application, Bounds, BoxShadow, Context,
-    FontWeight, MouseButton, Render, SharedString, Window, WindowBounds, WindowOptions,
+    div, point, prelude::*, px, rgb, rgba, size, App, Application, Bounds, BoxShadow, Context,
+    FontWeight, MouseButton, Render, SharedString, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use mihomo::{
     fetch_proxies, format_speed, is_proxy_enabled, is_tun_enabled, read_active_profile_name,
@@ -12,7 +13,7 @@ use mihomo::{
     ServerRow, TrafficStats,
 };
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,9 +23,264 @@ enum ConnectionMode {
     Tun,
 }
 
-struct SharedDelays {
-    map: Mutex<HashMap<String, i32>>,
+struct SharedState {
+    tun_on: AtomicBool,
+    proxy_on: AtomicBool,
+    connect_pending: AtomicBool,
+    widget_visible: AtomicBool,
+    preferred_mode: Mutex<ConnectionMode>,
+    delays: Mutex<HashMap<String, i32>>,
     testing_all: Mutex<bool>,
+    traffic: Arc<TrafficStats>,
+}
+
+impl SharedState {
+    fn is_connected(&self) -> bool {
+        self.tun_on.load(Ordering::Relaxed) || self.proxy_on.load(Ordering::Relaxed)
+    }
+
+    fn mode(&self) -> ConnectionMode {
+        *self.preferred_mode.lock().unwrap()
+    }
+
+    fn set_mode_pref(&self, m: ConnectionMode) {
+        *self.preferred_mode.lock().unwrap() = m;
+    }
+}
+
+struct FloatingWidgetView {
+    shared: Arc<SharedState>,
+}
+
+impl FloatingWidgetView {
+    fn toggle_vpn(&mut self, cx: &mut Context<Self>) {
+        if self.shared.connect_pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let shared = self.shared.clone();
+        let disconnect = shared.is_connected();
+        let mode = shared.mode();
+        cx.refresh_windows();
+
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    if disconnect {
+                        set_tun_enabled(false);
+                        set_proxy_enabled(false);
+                    } else {
+                        match mode {
+                            ConnectionMode::Tun => {
+                                set_proxy_enabled(false);
+                                set_tun_enabled(true);
+                            }
+                            ConnectionMode::Proxy => {
+                                set_tun_enabled(false);
+                                set_proxy_enabled(true);
+                            }
+                        }
+                    }
+                    shared.tun_on.store(is_tun_enabled(), Ordering::Relaxed);
+                    shared.proxy_on.store(is_proxy_enabled(), Ordering::Relaxed);
+                    shared.connect_pending.store(false, Ordering::SeqCst);
+                })
+                .await;
+
+            let _ = cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+}
+
+impl Render for FloatingWidgetView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tun_on = self.shared.tun_on.load(Ordering::Relaxed);
+        let proxy_on = self.shared.proxy_on.load(Ordering::Relaxed);
+        let connected = tun_on || proxy_on;
+        let pending = self.shared.connect_pending.load(Ordering::Relaxed);
+
+        let emerald = rgb(0x10b981);
+        let gold = rgb(0xd4af37);
+        let status_label = if pending {
+            "..."
+        } else if tun_on {
+            "TUN ON"
+        } else if proxy_on {
+            "PROXY ON"
+        } else {
+            "VPN OFF"
+        };
+
+        let ring_glow = BoxShadow {
+            color: if connected {
+                rgba(0x10b98199).into()
+            } else {
+                rgba(0xd4af3755).into()
+            },
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(14.0),
+            spread_radius: px(1.0),
+        };
+
+        div()
+            .size_full()
+            .p(px(4.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("widget-card")
+                    .relative()
+                    .w(px(88.0))
+                    .h(px(102.0))
+                    .rounded(px(22.0))
+                    .bg(rgba(0x0f1118eb))
+                    .border_1()
+                    .border_color(if connected {
+                        rgba(0x10b98199)
+                    } else {
+                        rgba(0xd4af3766)
+                    })
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    // Drag anywhere on card background
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
+                    // Subtle hide button in top-right corner
+                    .child(
+                        div()
+                            .id("widget-hide")
+                            .absolute()
+                            .top(px(4.0))
+                            .right(px(5.0))
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .rounded_full()
+                            .bg(rgba(0x262a3acc))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xe2e8f0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view, _, window, cx| {
+                                    cx.stop_propagation();
+                                    view.shared.widget_visible.store(false, Ordering::Relaxed);
+                                    window.remove_window();
+                                    cx.refresh_windows();
+                                }),
+                            )
+                            .child("—"),
+                    )
+                    // Circular Power Button
+                    .child(
+                        div()
+                            .id("widget-power")
+                            .mt(px(4.0))
+                            .w(px(56.0))
+                            .h(px(56.0))
+                            .rounded_full()
+                            .bg(if connected { emerald } else { rgb(0x1a1e2b) })
+                            .border_3()
+                            .border_color(if connected {
+                                rgb(0x34d399)
+                            } else {
+                                gold
+                            })
+                            .shadow(vec![ring_glow])
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_size(px(26.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if connected {
+                                rgb(0xffffff)
+                            } else {
+                                rgb(0xeac660)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view, _, _, cx| {
+                                    cx.stop_propagation();
+                                    view.toggle_vpn(cx);
+                                }),
+                            )
+                            .child("⏻"),
+                    )
+                    // Status Row
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(if connected {
+                                        rgb(0x34d399)
+                                    } else {
+                                        rgb(0x94a3b8)
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if connected {
+                                        rgb(0x34d399)
+                                    } else {
+                                        rgb(0x94a3b8)
+                                    })
+                                    .child(status_label),
+                            ),
+                    ),
+            )
+    }
+}
+
+fn open_floating_widget(
+    shared: Arc<SharedState>,
+    cx: &mut App,
+) -> Option<WindowHandle<FloatingWidgetView>> {
+    let origin = cx
+        .primary_display()
+        .map(|d| {
+            let b = d.bounds();
+            point(b.origin.x + b.size.width - px(114.0), b.origin.y + px(38.0))
+        })
+        .unwrap_or_else(|| point(px(1780.0), px(38.0)));
+
+    let bounds = Bounds {
+        origin,
+        size: size(px(96.0), px(110.0)),
+    };
+
+    shared.widget_visible.store(true, Ordering::Relaxed);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            window_background: WindowBackgroundAppearance::Transparent,
+            kind: WindowKind::PopUp,
+            is_resizable: false,
+            is_minimizable: false,
+            focus: false,
+            ..Default::default()
+        },
+        |_, cx| cx.new(|_| FloatingWidgetView { shared }),
+    )
+    .ok()
 }
 
 struct LordOfTheTrafficApp {
@@ -33,43 +289,30 @@ struct LordOfTheTrafficApp {
     group_name: String,
     current_server: String,
     servers: Vec<ServerRow>,
-    delays: Arc<SharedDelays>,
+    shared: Arc<SharedState>,
+    widget_handle: Option<WindowHandle<FloatingWidgetView>>,
     sort_by_ping: bool,
     auto_best: bool,
-    preferred_mode: ConnectionMode,
-    tun_on: bool,
-    proxy_on: bool,
-    connect_pending: bool,
-    traffic: Arc<TrafficStats>,
 }
 
 impl LordOfTheTrafficApp {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let traffic = TrafficStats::new();
-        spawn_traffic_stream(traffic.clone());
-
-        let tun_on = is_tun_enabled();
-        let proxy_on = is_proxy_enabled();
-        let preferred_mode = if tun_on {
-            ConnectionMode::Tun
-        } else {
-            ConnectionMode::Proxy
-        };
-
+    fn new(
+        shared: Arc<SharedState>,
+        widget_handle: Option<WindowHandle<FloatingWidgetView>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let snapshot = fetch_proxies().unwrap_or_default();
-        let mut initial_delays = HashMap::new();
-        for s in &snapshot.servers {
-            if s.delay > 0 {
-                initial_delays.insert(s.name.clone(), s.delay);
+        {
+            let mut map = shared.delays.lock().unwrap();
+            for s in &snapshot.servers {
+                if s.delay > 0 {
+                    map.insert(s.name.clone(), s.delay);
+                }
             }
         }
 
-        let delays = Arc::new(SharedDelays {
-            map: Mutex::new(initial_delays),
-            testing_all: Mutex::new(false),
-        });
-
-        // Periodic UI refresh for live traffic & external state sync (widget / app)
+        // Periodic UI refresh for live traffic & external state sync
+        let poll_shared = shared.clone();
         cx.spawn(async move |this, cx| {
             let mut ticks: u32 = 0;
             loop {
@@ -86,14 +329,15 @@ impl LordOfTheTrafficApp {
                     None
                 };
 
+                poll_shared.tun_on.store(tun, Ordering::Relaxed);
+                poll_shared.proxy_on.store(proxy, Ordering::Relaxed);
+                if tun && !proxy {
+                    poll_shared.set_mode_pref(ConnectionMode::Tun);
+                } else if proxy && !tun {
+                    poll_shared.set_mode_pref(ConnectionMode::Proxy);
+                }
+
                 let ok = this.update(cx, |app, cx| {
-                    app.tun_on = tun;
-                    app.proxy_on = proxy;
-                    if tun && !proxy {
-                        app.preferred_mode = ConnectionMode::Tun;
-                    } else if proxy && !tun {
-                        app.preferred_mode = ConnectionMode::Proxy;
-                    }
                     if let Some(snap) = maybe_snap {
                         if !snap.group_name.is_empty() {
                             app.group_name = snap.group_name;
@@ -103,7 +347,7 @@ impl LordOfTheTrafficApp {
                             }
                         }
                     }
-                    cx.notify();
+                    cx.refresh_windows();
                 });
                 if ok.is_err() {
                     break;
@@ -118,48 +362,52 @@ impl LordOfTheTrafficApp {
             group_name: snapshot.group_name,
             current_server: snapshot.current_server,
             servers: snapshot.servers,
-            delays,
+            shared,
+            widget_handle,
             sort_by_ping: true,
             auto_best: true,
-            preferred_mode,
-            tun_on,
-            proxy_on,
-            connect_pending: false,
-            traffic,
         }
     }
 
-    fn is_connected(&self) -> bool {
-        self.tun_on || self.proxy_on
+    fn toggle_widget(&mut self, cx: &mut Context<Self>) {
+        let visible = self.shared.widget_visible.load(Ordering::Relaxed);
+        if visible {
+            if let Some(handle) = self.widget_handle.take() {
+                let _ = handle.update(cx, |_, window, _| {
+                    window.remove_window();
+                });
+            }
+            self.shared.widget_visible.store(false, Ordering::Relaxed);
+        } else {
+            self.widget_handle = open_floating_widget(self.shared.clone(), cx);
+        }
+        cx.notify();
     }
 
     fn toggle_connection(&mut self, cx: &mut Context<Self>) {
-        if self.connect_pending {
+        if self.shared.connect_pending.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.connect_pending = true;
-        cx.notify();
+        cx.refresh_windows();
 
-        let disconnect = self.is_connected();
-        let mode = self.preferred_mode;
+        let shared = self.shared.clone();
+        let disconnect = shared.is_connected();
+        let mode = shared.mode();
         let auto_best = self.auto_best;
         let group = self.group_name.clone();
         let servers: Vec<String> = self.servers.iter().map(|s| s.name.clone()).collect();
-        let delays = self.delays.clone();
 
         cx.spawn(async move |this, cx| {
             let picked = cx
                 .background_executor()
                 .spawn(async move {
+                    let mut best_server: Option<String> = None;
                     if disconnect {
                         set_tun_enabled(false);
                         set_proxy_enabled(false);
-                        None
                     } else {
-                        let mut best_server: Option<String> = None;
                         if auto_best && !group.is_empty() && !servers.is_empty() {
-                            // Use cached delays if available, else quick-check first 6
-                            let cached = delays.map.lock().unwrap().clone();
+                            let cached = shared.delays.lock().unwrap().clone();
                             let mut best: Option<(String, i32)> = None;
                             for name in &servers {
                                 if let Some(&d) = cached.get(name) {
@@ -183,28 +431,29 @@ impl LordOfTheTrafficApp {
                                 set_proxy_enabled(true);
                             }
                         }
-                        best_server
                     }
+                    shared.tun_on.store(is_tun_enabled(), Ordering::Relaxed);
+                    shared.proxy_on.store(is_proxy_enabled(), Ordering::Relaxed);
+                    shared.connect_pending.store(false, Ordering::SeqCst);
+                    best_server
                 })
                 .await;
 
             let _ = this.update(cx, |app, cx| {
-                app.tun_on = is_tun_enabled();
-                app.proxy_on = is_proxy_enabled();
                 if let Some(name) = picked {
                     app.current_server = name;
                 }
-                app.connect_pending = false;
-                cx.notify();
+                cx.refresh_windows();
             });
         })
         .detach();
     }
 
     fn set_mode(&mut self, mode: ConnectionMode, cx: &mut Context<Self>) {
-        self.preferred_mode = mode;
-        if self.is_connected() {
-            cx.spawn(async move |this, cx| {
+        self.shared.set_mode_pref(mode);
+        if self.shared.is_connected() {
+            let shared = self.shared.clone();
+            cx.spawn(async move |_this, cx| {
                 cx.background_executor()
                     .spawn(async move {
                         match mode {
@@ -217,17 +466,15 @@ impl LordOfTheTrafficApp {
                                 set_proxy_enabled(true);
                             }
                         }
+                        shared.tun_on.store(is_tun_enabled(), Ordering::Relaxed);
+                        shared.proxy_on.store(is_proxy_enabled(), Ordering::Relaxed);
                     })
                     .await;
-                let _ = this.update(cx, |app, cx| {
-                    app.tun_on = is_tun_enabled();
-                    app.proxy_on = is_proxy_enabled();
-                    cx.notify();
-                });
+                let _ = cx.update(|cx| cx.refresh_windows());
             })
             .detach();
         }
-        cx.notify();
+        cx.refresh_windows();
     }
 
     fn select_server(&mut self, server_name: String, cx: &mut Context<Self>) {
@@ -244,30 +491,30 @@ impl LordOfTheTrafficApp {
     }
 
     fn test_single_delay(&mut self, server_name: String, cx: &mut Context<Self>) {
-        let delays = self.delays.clone();
+        let shared = self.shared.clone();
         {
-            delays.map.lock().unwrap().insert(server_name.clone(), -2);
+            shared.delays.lock().unwrap().insert(server_name.clone(), -2);
         }
         cx.notify();
 
         std::thread::spawn(move || {
             let ms = test_delay(&server_name);
-            delays.map.lock().unwrap().insert(server_name, ms);
+            shared.delays.lock().unwrap().insert(server_name, ms);
         });
     }
 
     fn test_all_delays(&mut self, cx: &mut Context<Self>) {
         {
-            let mut flag = self.delays.testing_all.lock().unwrap();
+            let mut flag = self.shared.testing_all.lock().unwrap();
             if *flag {
                 return;
             }
             *flag = true;
         }
         let servers: Vec<String> = self.servers.iter().map(|s| s.name.clone()).collect();
-        let delays = self.delays.clone();
+        let shared = self.shared.clone();
         {
-            let mut map = delays.map.lock().unwrap();
+            let mut map = shared.delays.lock().unwrap();
             for s in &servers {
                 map.insert(s.clone(), -2);
             }
@@ -278,23 +525,23 @@ impl LordOfTheTrafficApp {
             let mut handles = Vec::new();
             for chunk in servers.chunks(6) {
                 let batch = chunk.to_vec();
-                let d = delays.clone();
+                let s = shared.clone();
                 handles.push(std::thread::spawn(move || {
                     for name in batch {
                         let ms = test_delay(&name);
-                        d.map.lock().unwrap().insert(name, ms);
+                        s.delays.lock().unwrap().insert(name, ms);
                     }
                 }));
             }
             for h in handles {
                 let _ = h.join();
             }
-            *delays.testing_all.lock().unwrap() = false;
+            *shared.testing_all.lock().unwrap() = false;
         });
     }
 
     fn sorted_servers(&self) -> Vec<(ServerRow, i32)> {
-        let map = self.delays.map.lock().unwrap();
+        let map = self.shared.delays.lock().unwrap();
         let mut list: Vec<(ServerRow, i32)> = self
             .servers
             .iter()
@@ -313,7 +560,10 @@ impl LordOfTheTrafficApp {
 impl Render for LordOfTheTrafficApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark;
-        let connected = self.is_connected();
+        let connected = self.shared.is_connected();
+        let pending = self.shared.connect_pending.load(Ordering::Relaxed);
+        let preferred_mode = self.shared.mode();
+        let widget_on = self.shared.widget_visible.load(Ordering::Relaxed);
 
         let bg_color = if dark { rgb(0x0f1117) } else { rgb(0xf5f7fa) };
         let card_bg = if dark { rgba(0xffffff0a) } else { rgb(0xffffff) };
@@ -323,9 +573,9 @@ impl Render for LordOfTheTrafficApp {
         let emerald = rgb(0x10b981);
         let indigo = rgb(0x6366f1);
 
-        let down_bps = self.traffic.down.load(Ordering::Relaxed);
-        let up_bps = self.traffic.up.load(Ordering::Relaxed);
-        let testing_all = *self.delays.testing_all.lock().unwrap();
+        let down_bps = self.shared.traffic.down.load(Ordering::Relaxed);
+        let up_bps = self.shared.traffic.up.load(Ordering::Relaxed);
+        let testing_all = *self.shared.testing_all.lock().unwrap();
         let servers = self.sorted_servers();
 
         let power_bg = if connected {
@@ -345,20 +595,20 @@ impl Render for LordOfTheTrafficApp {
         let power_shadow = if connected {
             BoxShadow {
                 color: rgba(0x10b98170).into(),
-                offset: gpui::point(px(0.0), px(0.0)),
+                offset: point(px(0.0), px(0.0)),
                 blur_radius: px(36.0),
                 spread_radius: px(4.0),
             }
         } else {
             BoxShadow {
                 color: rgba(0x00000055).into(),
-                offset: gpui::point(px(0.0), px(10.0)),
+                offset: point(px(0.0), px(10.0)),
                 blur_radius: px(24.0),
                 spread_radius: px(0.0),
             }
         };
 
-        let status_label = if self.connect_pending {
+        let status_label = if pending {
             "ЖДЁМ..."
         } else if connected {
             "ПОДКЛЮЧЕНО"
@@ -419,6 +669,36 @@ impl Render for LordOfTheTrafficApp {
                     .gap(px(8.0))
                     .child(
                         div()
+                            .id("widget-toggle")
+                            .px(px(10.0))
+                            .h(px(32.0))
+                            .rounded(px(10.0))
+                            .bg(if widget_on {
+                                rgba(0x10b98124)
+                            } else {
+                                card_bg
+                            })
+                            .border_1()
+                            .border_color(if widget_on {
+                                rgba(0x10b98188)
+                            } else {
+                                card_border
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(if widget_on { emerald } else { text_secondary })
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _, _, cx| app.toggle_widget(cx)),
+                            )
+                            .child("Виджет"),
+                    )
+                    .child(
+                        div()
                             .id("theme-toggle")
                             .w(px(32.0))
                             .h(px(32.0))
@@ -452,7 +732,6 @@ impl Render for LordOfTheTrafficApp {
             .pt(px(10.0))
             .pb(px(14.0))
             .child(
-                // Big Round Power Button
                 div()
                     .id("power-btn")
                     .w(px(148.0))
@@ -493,7 +772,6 @@ impl Render for LordOfTheTrafficApp {
                     ),
             )
             .child(
-                // Active server name
                 div()
                     .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -506,7 +784,6 @@ impl Render for LordOfTheTrafficApp {
                     })),
             )
             .child(
-                // Live Traffic Row (hidden when disconnected, no hint text)
                 div()
                     .h(px(20.0))
                     .mb(px(10.0))
@@ -529,7 +806,6 @@ impl Render for LordOfTheTrafficApp {
                     }),
             )
             .child(
-                // Mode Pill (Proxy / TUN) + Auto Best
                 div()
                     .flex()
                     .items_center()
@@ -551,12 +827,12 @@ impl Render for LordOfTheTrafficApp {
                                     .py(px(6.0))
                                     .rounded(px(9.0))
                                     .cursor_pointer()
-                                    .bg(if self.preferred_mode == ConnectionMode::Proxy {
+                                    .bg(if preferred_mode == ConnectionMode::Proxy {
                                         rgba(0x10b98133)
                                     } else {
                                         rgba(0x00000000)
                                     })
-                                    .text_color(if self.preferred_mode == ConnectionMode::Proxy {
+                                    .text_color(if preferred_mode == ConnectionMode::Proxy {
                                         emerald
                                     } else {
                                         text_secondary
@@ -578,12 +854,12 @@ impl Render for LordOfTheTrafficApp {
                                     .py(px(6.0))
                                     .rounded(px(9.0))
                                     .cursor_pointer()
-                                    .bg(if self.preferred_mode == ConnectionMode::Tun {
+                                    .bg(if preferred_mode == ConnectionMode::Tun {
                                         rgba(0x10b98133)
                                     } else {
                                         rgba(0x00000000)
                                     })
-                                    .text_color(if self.preferred_mode == ConnectionMode::Tun {
+                                    .text_color(if preferred_mode == ConnectionMode::Tun {
                                         emerald
                                     } else {
                                         text_secondary
@@ -851,6 +1127,30 @@ impl Render for LordOfTheTrafficApp {
 
 fn main() {
     Application::new().run(|cx: &mut App| {
+        let traffic = TrafficStats::new();
+        spawn_traffic_stream(traffic.clone());
+
+        let tun_on = is_tun_enabled();
+        let proxy_on = is_proxy_enabled();
+        let preferred_mode = if tun_on {
+            ConnectionMode::Tun
+        } else {
+            ConnectionMode::Proxy
+        };
+
+        let shared = Arc::new(SharedState {
+            tun_on: AtomicBool::new(tun_on),
+            proxy_on: AtomicBool::new(proxy_on),
+            connect_pending: AtomicBool::new(false),
+            widget_visible: AtomicBool::new(true),
+            preferred_mode: Mutex::new(preferred_mode),
+            delays: Mutex::new(HashMap::new()),
+            testing_all: Mutex::new(false),
+            traffic,
+        });
+
+        let widget_handle = open_floating_widget(shared.clone(), cx);
+
         let bounds = Bounds::centered(None, size(px(440.0), px(720.0)), cx);
         cx.open_window(
             WindowOptions {
@@ -861,7 +1161,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(LordOfTheTrafficApp::new),
+            |_, cx| cx.new(|cx| LordOfTheTrafficApp::new(shared, widget_handle, cx)),
         )
         .unwrap();
         cx.activate(true);
