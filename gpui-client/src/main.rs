@@ -2209,6 +2209,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(390.0), px(560.0))),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Lord of the traffic".into()),
                     ..Default::default()
