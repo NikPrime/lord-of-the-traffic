@@ -1,2 +1,4 @@
-installer/** linguist-vendored
-scripts/** linguist-vendored
+*.cs linguist-vendored
+*.ps1 linguist-vendored
+installer/* linguist-vendored
+scripts/* linguist-vendored
