@@ -856,7 +856,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Lord of the Traffic (GPUI)".into()),
+                    title: Some("Lord of the traffic".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
