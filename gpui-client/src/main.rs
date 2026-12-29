@@ -48,11 +48,109 @@ impl SharedState {
     }
 }
 
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetCursorPos, GetWindowRect, SetWindowPos, WindowFromPoint, GA_ROOT,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE,
+};
+
+struct DragState {
+    active: bool,
+    moved: bool,
+    on_power: bool,
+    hwnd: HWND,
+    start_cursor: (i32, i32),
+    start_win: (i32, i32),
+}
+
 struct FloatingWidgetView {
     shared: Arc<SharedState>,
+    drag: DragState,
 }
 
 impl FloatingWidgetView {
+    fn new(shared: Arc<SharedState>) -> Self {
+        Self {
+            shared,
+            drag: DragState {
+                active: false,
+                moved: false,
+                on_power: false,
+                hwnd: std::ptr::null_mut(),
+                start_cursor: (0, 0),
+                start_win: (0, 0),
+            },
+        }
+    }
+
+    fn begin_drag(&mut self, on_power: bool) {
+        unsafe {
+            let mut pt = POINT { x: 0, y: 0 };
+            if GetCursorPos(&mut pt) != 0 {
+                let raw_hwnd = WindowFromPoint(pt);
+                let hwnd = if !raw_hwnd.is_null() {
+                    let root = GetAncestor(raw_hwnd, GA_ROOT);
+                    if !root.is_null() { root } else { raw_hwnd }
+                } else {
+                    std::ptr::null_mut()
+                };
+                if !hwnd.is_null() {
+                    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    if GetWindowRect(hwnd, &mut rect) != 0 {
+                        self.drag = DragState {
+                            active: true,
+                            moved: false,
+                            on_power,
+                            hwnd,
+                            start_cursor: (pt.x, pt.y),
+                            start_win: (rect.left, rect.top),
+                        };
+                        return;
+                    }
+                }
+            }
+        }
+        self.drag.active = false;
+    }
+
+    fn update_drag(&mut self) {
+        if !self.drag.active || self.drag.hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            let mut pt = POINT { x: 0, y: 0 };
+            if GetCursorPos(&mut pt) != 0 {
+                let dx = pt.x - self.drag.start_cursor.0;
+                let dy = pt.y - self.drag.start_cursor.1;
+                if !self.drag.moved && (dx.abs() > 4 || dy.abs() > 4) {
+                    self.drag.moved = true;
+                }
+                if self.drag.moved {
+                    SetWindowPos(
+                        self.drag.hwnd,
+                        HWND_TOPMOST,
+                        self.drag.start_win.0 + dx,
+                        self.drag.start_win.1 + dy,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        let was_active = self.drag.active;
+        let was_moved = self.drag.moved;
+        let was_power = self.drag.on_power;
+        self.drag.active = false;
+        self.drag.moved = false;
+        if was_active && !was_moved && was_power {
+            self.toggle_vpn(cx);
+        }
+    }
+
     fn toggle_vpn(&mut self, cx: &mut Context<Self>) {
         if self.shared.connect_pending.swap(true, Ordering::SeqCst) {
             return;
@@ -147,10 +245,20 @@ impl Render for FloatingWidgetView {
                     .items_center()
                     .justify_center()
                     .gap(px(6.0))
-                    // Drag anywhere on card background
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
-                    })
+                    // Drag anywhere on card (click-vs-drag)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, _| view.begin_drag(false)),
+                    )
+                    .on_mouse_move(cx.listener(|view, _, _, _| view.update_drag()))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, cx| view.end_drag(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, cx| view.end_drag(cx)),
+                    )
                     // Subtle hide button in top-right corner
                     .child(
                         div()
@@ -211,7 +319,7 @@ impl Render for FloatingWidgetView {
                                 MouseButton::Left,
                                 cx.listener(|view, _, _, cx| {
                                     cx.stop_propagation();
-                                    view.toggle_vpn(cx);
+                                    view.begin_drag(true);
                                 }),
                             )
                             .child("⏻"),
@@ -278,7 +386,7 @@ fn open_floating_widget(
             focus: false,
             ..Default::default()
         },
-        |_, cx| cx.new(|_| FloatingWidgetView { shared }),
+        |_, cx| cx.new(|_| FloatingWidgetView::new(shared)),
     )
     .ok()
 }
