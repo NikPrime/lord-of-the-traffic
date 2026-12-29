@@ -1,25 +1,30 @@
 # Lord of the Traffic
 
-Desktop proxy & TUN client for Windows (based on [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) + [Mihomo](https://github.com/MetaCubeX/mihomo)) bundled with a lightweight WPF desktop widget and pre-tuned TUN/DNS configurations.
+Ultra-lightweight native **Rust + GPUI** VPN client for Windows (powered by [Mihomo](https://github.com/MetaCubeX/mihomo)) with an embedded borderless floating widget, system tray integration, and pre-tuned TUN/DNS configs.
 
-> **No servers or VPN keys are included.** Import your own subscription / YAML profile after installation.
+> **No servers or VPN keys are included.** Import your own subscription URL or `.yaml` profile after installation.
+
+## Download & 1-Click Install (Windows x64)
+
+1. Go to [**Releases**](https://github.com/NikPrime/lord-of-the-traffic/releases/latest) and download **`Lord-of-the-Traffic-Setup-v1.2.0.exe`**.
+2. Run it and click **«Установить»** — it unpacks the app, Mihomo core, TUN service, tuned DNS/TUN configs, and creates Desktop & Start Menu shortcuts.
+3. Open **«Конфиги»** inside the app and import your subscription URL or `.yaml` file.
 
 ## Features
 
-- **Native Rust + GPUI Client (`gpui-client/` → `lord-of-the-traffic-gpui.exe`)**:
-  - Ultra-lightweight **8.8 MB** single executable, **1 process**, ~78 MB RAM (vs ~180–270 MB across 7 WebView2 processes).
-  - Pure GPU rendering (DirectX 11 / DirectWrite, zero Chromium/WebView2).
-  - Dark & light themes, live `↓`/`↑` traffic speeds, Proxy / TUN mode switcher, Auto-Best node selection, concurrent server ping & sorting.
-- **Stable TUN mode (Whole-PC VPN)** out of the box:
-  - Built-in `fake-ip` DNS with DoH/DoT (`1.1.1.1`, `dns.google`) and dedicated `proxy-server-nameserver` so proxy node domains stay resolved when TUN is active.
-  - `stack: system`, `strict-route: true`, `mtu: 1400`, `ipv6: false`.
-  - Built-in TLS/HTTP `sniffer`, private LAN bypass (`192.168.0.0/16`, `10.0.0.0/8`, `172.16.0.0/12`), and QUIC (`UDP/443`) rejection for stable browser TCP fallback.
-- **Lightweight Desktop Widget (`LordOfTheTrafficWidget.exe`)**:
-  - Two-way sync with the main app for both **TUN** and **System Proxy** modes (`TUN ON` / `PROXY ON` / `VPN OFF`).
-  - Left-click to toggle VPN, drag to reposition, right-click for mode & window controls.
-  - Hover hide button (`—`) + System Tray icon to hide/show the widget anytime with one click.
-- **Live Traffic Stats**:
-  - Local Mihomo controller enabled on `127.0.0.1:9097` for real-time upload/download monitoring.
+- **Native Rust + GPUI (`gpui-client/`):**
+  - ~9 MB executable, **1 process**, ~21 MB RAM (zero Electron / WebView2 / Chromium).
+  - Pure GPU rendering (DirectX 11 / DirectWrite) with dark & light themes and native GPU-drawn country flags.
+- **Embedded Floating Widget:**
+  - Borderless, drag-anywhere floating power button with 0 ms in-process sync, saved screen position, and hide/show toggle.
+- **System Tray & Auto-Start Core:**
+  - Closing the window hides it to the system tray while keeping the widget active.
+  - Automatically starts `verge-mihomo.exe` on launch if the core isn't running yet.
+- **Stable TUN Mode (Whole-PC VPN):**
+  - Built-in `fake-ip` DNS with DoH/DoT (`1.1.1.1`, `dns.google`) and `proxy-server-nameserver`.
+  - `stack: system`, `strict-route: true`, `mtu: 1400`, `ipv6: false`, `sniffer`, LAN bypass, and QUIC fallback to TCP.
+- **Built-in Config Manager & Server Search:**
+  - Import subscriptions from clipboard URL or local `.yaml` files, live server search, concurrent ping testing, and active-pinned ping sorting.
 
 ## Structure
 
@@ -27,38 +32,23 @@ Desktop proxy & TUN client for Windows (based on [Clash Verge Rev](https://githu
 lord-of-the-traffic/
 ├── assets/
 │   └── lord-of-the-traffic.ico
-├── config/
-│   ├── dns_config.yaml         # Optimized fake-ip + DoH/DoT DNS config
-│   ├── tun_config.yaml         # Base TUN & controller settings
-│   ├── sniffer_merge.yaml      # Profile merge template with sniffer
-│   └── rules_prepend.yaml      # LAN bypass + QUIC reject rules
-├── gpui-client/                # Native Rust + GPUI desktop client (8.8 MB, zero WebView2)
+├── config/                     # Tuned TUN, DNS, sniffer, and rule templates
+├── gpui-client/                # Native Rust + GPUI client (app + embedded widget + tray)
 │   ├── Cargo.toml
+│   ├── build.rs
+│   ├── app.rc
 │   └── src/
 │       ├── main.rs
-│       └── mihomo.rs
-├── scripts/
-│   ├── build-widget.ps1        # Builds LordOfTheTrafficWidget.exe via .NET Framework csc.exe
-│   └── apply-configs.ps1       # Applies optimized TUN/DNS configs to %APPDATA%
-└── widget/
-    └── LordOfTheTrafficWidget.cs
-```
-
-## Quick Start (Windows)
-
-1. Download the portable archive from **Releases** and extract it to `%LOCALAPPDATA%\Lord of the traffic` (or build the widget from source via `scripts/build-widget.ps1`).
-2. Run `scripts/apply-configs.ps1` to apply the tuned DNS/TUN/hotkey defaults (backs up existing configs automatically).
-3. Launch `Lord of the traffic.exe`, import your own profile/subscription, and optionally start `LordOfTheTrafficWidget.exe`.
-
-## Building the Widget from Source
-
-Requires Windows with .NET Framework 4.x (`csc.exe` is built into Windows):
-
-```powershell
-.\scripts\build-widget.ps1
+│       ├── mihomo.rs
+│       └── tray.rs
+├── installer/
+│   └── Setup.cs                # 1-click Windows GUI installer
+└── scripts/
+    ├── build-installer.ps1
+    └── apply-configs.ps1
 ```
 
 ## Credits & License
 
-- Built on top of [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) and [Mihomo](https://github.com/MetaCubeX/mihomo).
+- Powered by [Mihomo](https://github.com/MetaCubeX/mihomo) and [GPUI](https://www.gpui.rs/).
 - Distributed under the GNU General Public License v3.0 (GPL-3.0).
