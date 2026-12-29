@@ -664,8 +664,9 @@ sniffer:
         body.to_string()
     };
 
+    let full_yaml = format!("{header}{final_body}");
     let runtime_path = dir.join("clash-verge.yaml");
-    std::fs::write(&runtime_path, format!("{header}{final_body}")).map_err(|e| e.to_string())?;
+    std::fs::write(&runtime_path, &full_yaml).map_err(|e| e.to_string())?;
 
     // Update current: in profiles.yaml
     let p_yaml = dir.join("profiles.yaml");
@@ -683,16 +684,49 @@ sniffer:
         let _ = std::fs::write(&p_yaml, updated.join("\n"));
     }
 
-    // Ensure Mihomo is running (important on a fresh PC), then hot-reload
+    // Ensure Mihomo is running (important on a fresh PC), then hot-reload via payload (bypasses SAFE_PATHS)
     if !is_core_alive() {
         ensure_core_running();
     }
     shared_agent()
         .put(&format!("{API_BASE}/configs?force=true"))
         .set("Authorization", &format!("Bearer {API_SECRET}"))
-        .send_json(serde_json::json!({ "path": runtime_path.to_string_lossy() }))
+        .send_json(serde_json::json!({ "payload": full_yaml }))
         .map_err(|e| format!("Ошибка перезагрузки ядра: {e}"))?;
 
+    Ok(())
+}
+
+pub fn delete_profile(uid: &str, file: &str) -> Result<(), String> {
+    let dir = verge_dir().ok_or("APPDATA not found")?;
+    let _ = std::fs::remove_file(dir.join("profiles").join(file));
+
+    let p_yaml = dir.join("profiles.yaml");
+    if let Ok(text) = std::fs::read_to_string(&p_yaml) {
+        let mut out_lines = Vec::new();
+        let mut skipping = false;
+        let target_marker = format!("- uid: {uid}");
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed == target_marker {
+                skipping = true;
+                continue;
+            }
+            if skipping {
+                if trimmed.starts_with("- uid:") {
+                    skipping = false;
+                    out_lines.push(line.to_string());
+                }
+                continue;
+            }
+            if line.starts_with("current:") && line.trim() == format!("current: {uid}") {
+                out_lines.push("current: ''".to_string());
+            } else {
+                out_lines.push(line.to_string());
+            }
+        }
+        std::fs::write(&p_yaml, out_lines.join("\n")).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 

@@ -4,10 +4,31 @@ mod mihomo;
 mod tray;
 
 use gpui::{
-    div, point, prelude::*, px, rgb, rgba, size, AnyElement, App, Application, Bounds, BoxShadow,
-    Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Render, SharedString, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    div, percentage, point, prelude::*, px, rgb, rgba, size, svg, Animation, AnimationExt,
+    AnyElement, App, Application, AssetSource, Bounds, BoxShadow, Context, FocusHandle,
+    FontWeight, KeyDownEvent, MouseButton, Render, Result as GpuiResult, SharedString,
+    Transformation, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions,
 };
+use std::borrow::Cow;
+
+const REFRESH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M21 21v-5h-5"/></svg>"#;
+
+struct EmbeddedAssets;
+
+impl AssetSource for EmbeddedAssets {
+    fn load(&self, path: &str) -> GpuiResult<Option<Cow<'static, [u8]>>> {
+        if path == "icons/refresh.svg" {
+            Ok(Some(Cow::Borrowed(REFRESH_SVG)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn list(&self, _path: &str) -> GpuiResult<Vec<SharedString>> {
+        Ok(vec!["icons/refresh.svg".into()])
+    }
+}
 
 /// Extracts a 2-letter ISO country code from Unicode Regional Indicator flag pairs (e.g. 🇳🇱 -> "NL")
 /// and returns (Some("NL"), cleaned_name) so Windows doesn't render broken/empty flag glyphs.
@@ -201,7 +222,7 @@ fn render_flag(iso: &str) -> AnyElement {
     }
 }
 use mihomo::{
-    activate_profile, fetch_proxies, format_speed, import_profile_from_file,
+    activate_profile, delete_profile, fetch_proxies, format_speed, import_profile_from_file,
     import_profile_from_url, is_proxy_enabled, is_tun_enabled, list_profiles, load_settings,
     open_config_folder, pick_yaml_file_dialog, read_active_profile_name, save_settings,
     select_proxy, set_proxy_enabled, set_tun_enabled, spawn_traffic_stream, test_delay,
@@ -212,7 +233,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tray::{remove_tray_icon, spawn_tray, TrayCommand};
+use tray::{remove_tray_icon, spawn_tray, update_status_icons, TrayCommand};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
@@ -516,6 +537,10 @@ impl FloatingWidgetView {
                     shared.tun_on.store(is_tun_enabled(), Ordering::Relaxed);
                     shared.proxy_on.store(is_proxy_enabled(), Ordering::Relaxed);
                     shared.connect_pending.store(false, Ordering::SeqCst);
+                    update_status_icons(
+                        MAIN_HWND.load(Ordering::Relaxed) as HWND,
+                        shared.is_connected(),
+                    );
                 })
                 .await;
 
@@ -532,8 +557,8 @@ impl Render for FloatingWidgetView {
         let connected = tun_on || proxy_on;
         let pending = self.shared.connect_pending.load(Ordering::Relaxed);
 
-        let emerald = rgb(0x10b981);
-        let gold = rgb(0xd4af37);
+        let gold_bright = rgb(0xfbbf24);
+        let gold_dim = rgb(0x8a6d2b);
         let status_label = if pending {
             "..."
         } else if tun_on {
@@ -546,13 +571,13 @@ impl Render for FloatingWidgetView {
 
         let ring_glow = BoxShadow {
             color: if connected {
-                rgba(0x10b98199).into()
+                rgba(0xf59e0bbb).into()
             } else {
-                rgba(0xd4af3755).into()
+                rgba(0x8a6d2b30).into()
             },
             offset: point(px(0.0), px(0.0)),
-            blur_radius: px(14.0),
-            spread_radius: px(1.0),
+            blur_radius: px(if connected { 18.0 } else { 8.0 }),
+            spread_radius: px(if connected { 2.0 } else { 0.0 }),
         };
 
         div()
@@ -569,9 +594,9 @@ impl Render for FloatingWidgetView {
                     .bg(rgba(0x0f1118eb))
                     .border_1()
                     .border_color(if connected {
-                        rgba(0x10b98199)
+                        rgba(0xfbbf24aa)
                     } else {
-                        rgba(0xd4af3766)
+                        rgba(0x8a6d2b55)
                     })
                     .flex()
                     .flex_col()
@@ -627,9 +652,9 @@ impl Render for FloatingWidgetView {
                             .w(px(56.0))
                             .h(px(56.0))
                             .rounded_full()
-                            .bg(if connected { emerald } else { rgb(0x1a1e2b) })
+                            .bg(if connected { rgb(0xd97706) } else { rgb(0x171a24) })
                             .border_3()
-                            .border_color(if connected { rgb(0x34d399) } else { gold })
+                            .border_color(if connected { gold_bright } else { gold_dim })
                             .shadow(vec![ring_glow])
                             .flex()
                             .items_center()
@@ -640,7 +665,7 @@ impl Render for FloatingWidgetView {
                             .text_color(if connected {
                                 rgb(0xffffff)
                             } else {
-                                rgb(0xeac660)
+                                rgb(0x9a7d38)
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -662,9 +687,9 @@ impl Render for FloatingWidgetView {
                                     .h(px(6.0))
                                     .rounded_full()
                                     .bg(if connected {
-                                        rgb(0x34d399)
+                                        gold_bright
                                     } else {
-                                        rgb(0x94a3b8)
+                                        rgb(0x64748b)
                                     }),
                             )
                             .child(
@@ -672,7 +697,7 @@ impl Render for FloatingWidgetView {
                                     .text_size(px(10.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(if connected {
-                                        rgb(0x34d399)
+                                        gold_bright
                                     } else {
                                         rgb(0x94a3b8)
                                     })
@@ -834,6 +859,10 @@ impl LordOfTheTrafficApp {
                     if state_changed {
                         poll_shared.tun_on.store(tun, Ordering::Relaxed);
                         poll_shared.proxy_on.store(proxy, Ordering::Relaxed);
+                        update_status_icons(
+                            MAIN_HWND.load(Ordering::Relaxed) as HWND,
+                            tun || proxy,
+                        );
                         if tun && !proxy {
                             poll_shared.set_mode_pref(ConnectionMode::Tun);
                         } else if proxy && !tun {
@@ -955,6 +984,10 @@ impl LordOfTheTrafficApp {
                     shared.tun_on.store(is_tun_enabled(), Ordering::Relaxed);
                     shared.proxy_on.store(is_proxy_enabled(), Ordering::Relaxed);
                     shared.connect_pending.store(false, Ordering::SeqCst);
+                    update_status_icons(
+                        MAIN_HWND.load(Ordering::Relaxed) as HWND,
+                        shared.is_connected(),
+                    );
                     best_server
                 })
                 .await;
@@ -1061,6 +1094,20 @@ impl LordOfTheTrafficApp {
             *shared.testing_all.lock().unwrap() = false;
             shared.delays_dirty.store(true, Ordering::Relaxed);
         });
+    }
+
+    fn remove_profile(&mut self, profile: ProfileEntry, cx: &mut Context<Self>) {
+        match delete_profile(&profile.uid, &profile.file) {
+            Ok(()) => {
+                self.profiles = list_profiles();
+                self.profile_name = read_active_profile_name();
+                self.config_notice = Some(format!("Удалён конфиг: {}", profile.name));
+            }
+            Err(e) => {
+                self.config_notice = Some(e);
+            }
+        }
+        cx.notify();
     }
 
     fn switch_profile(&mut self, profile: ProfileEntry, cx: &mut Context<Self>) {
@@ -1242,41 +1289,41 @@ impl Render for LordOfTheTrafficApp {
         let servers = self.filtered_sorted_servers();
 
         let power_bg = if connected {
-            emerald
+            rgb(0xd97706)
         } else if dark {
-            rgb(0x1a1e2a)
+            rgb(0x171a24)
         } else {
             rgb(0xffffff)
         };
         let power_border = if connected {
-            rgba(0x34d399cc)
+            rgb(0xfbbf24)
         } else if dark {
-            rgba(0xffffff24)
+            rgba(0x8a6d2b88)
         } else {
-            rgba(0x0f172a20)
+            rgba(0x8a6d2b66)
         };
         let power_shadows = if connected {
             vec![
                 BoxShadow {
-                    color: rgba(0x10b981aa).into(),
+                    color: rgba(0xfbbf24bb).into(),
                     offset: point(px(0.0), px(0.0)),
                     blur_radius: px(28.0),
                     spread_radius: px(6.0),
                 },
                 BoxShadow {
-                    color: rgba(0x10b98155).into(),
+                    color: rgba(0xd9770660).into(),
                     offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(64.0),
-                    spread_radius: px(14.0),
+                    blur_radius: px(68.0),
+                    spread_radius: px(16.0),
                 },
             ]
         } else {
             vec![
                 BoxShadow {
-                    color: rgba(0x6366f144).into(),
+                    color: rgba(0x8a6d2b33).into(),
                     offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(40.0),
-                    spread_radius: px(4.0),
+                    blur_radius: px(24.0),
+                    spread_radius: px(2.0),
                 },
                 BoxShadow {
                     color: rgba(0x00000066).into(),
@@ -1537,6 +1584,7 @@ impl Render for LordOfTheTrafficApp {
             for (idx, p) in self.profiles.clone().into_iter().enumerate() {
                 let active = p.is_current;
                 let p_clone = p.clone();
+                let p_del = p.clone();
                 plist = plist.child(
                     div()
                         .id(("prof", idx))
@@ -1549,6 +1597,7 @@ impl Render for LordOfTheTrafficApp {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1560,6 +1609,8 @@ impl Render for LordOfTheTrafficApp {
                             div()
                                 .flex()
                                 .flex_col()
+                                .min_w_0()
+                                .flex_1()
                                 .child(
                                     div()
                                         .text_size(px(13.0))
@@ -1576,10 +1627,39 @@ impl Render for LordOfTheTrafficApp {
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(if active { emerald } else { text_secondary })
-                                .child(if active { "Активен" } else { "Выбрать" }),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(if active { emerald } else { text_secondary })
+                                        .child(if active { "Активен" } else { "Выбрать" }),
+                                )
+                                .child(
+                                    div()
+                                        .id(("prof-del", idx))
+                                        .w(px(24.0))
+                                        .h(px(24.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgba(0xef444420))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(0xef4444))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |app, _, _, cx| {
+                                                cx.stop_propagation();
+                                                app.remove_profile(p_del.clone(), cx);
+                                            }),
+                                        )
+                                        .child("×"),
+                                ),
                         ),
                 );
             }
@@ -1867,24 +1947,46 @@ impl Render for LordOfTheTrafficApp {
                     .h(px(34.0))
                     .rounded(px(10.0))
                     .bg(if testing_all {
-                        rgba(0x10b98124)
+                        rgba(0xfbbf2424)
                     } else {
                         card_bg
                     })
                     .border_1()
-                    .border_color(if testing_all { emerald } else { card_border })
+                    .border_color(if testing_all {
+                        rgb(0xfbbf24)
+                    } else {
+                        card_border
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .text_size(px(16.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(if testing_all { emerald } else { text_primary })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|app, _, _, cx| app.test_all_delays(cx)),
                     )
-                    .child(if testing_all { "⋯" } else { "↻" }),
+                    .child(if testing_all {
+                        svg()
+                            .path("icons/refresh.svg")
+                            .size(px(17.0))
+                            .text_color(rgb(0xfbbf24))
+                            .with_animation(
+                                "ping-spin",
+                                Animation::new(Duration::from_millis(850)).repeat(),
+                                |el, delta| {
+                                    el.with_transformation(Transformation::rotate(percentage(
+                                        delta,
+                                    )))
+                                },
+                            )
+                            .into_any_element()
+                    } else {
+                        svg()
+                            .path("icons/refresh.svg")
+                            .size(px(17.0))
+                            .text_color(text_primary)
+                            .into_any_element()
+                    }),
             );
 
         // Scrollable Server List
@@ -2030,16 +2132,17 @@ impl Render for LordOfTheTrafficApp {
 }
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    Application::new().with_assets(EmbeddedAssets).run(|cx: &mut App| {
         let settings = load_settings();
         let traffic = TrafficStats::new();
         spawn_traffic_stream(traffic.clone());
 
-        let (tray_tx, tray_rx) = mpsc::channel();
-        spawn_tray(tray_tx);
-
         let tun_on = is_tun_enabled();
         let proxy_on = is_proxy_enabled();
+        let initial_connected = tun_on || proxy_on;
+
+        let (tray_tx, tray_rx) = mpsc::channel();
+        spawn_tray(tray_tx, initial_connected);
         let preferred_mode = if tun_on {
             ConnectionMode::Tun
         } else if proxy_on {
@@ -2086,6 +2189,10 @@ fn main() {
         )
         .unwrap();
         capture_main_hwnd();
+        update_status_icons(
+            MAIN_HWND.load(Ordering::Relaxed) as HWND,
+            initial_connected,
+        );
         cx.activate(true);
     });
 }
