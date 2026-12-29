@@ -50,10 +50,14 @@ impl SharedState {
 
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetAncestor, GetCursorPos, GetWindowRect, SetWindowPos, WindowFromPoint,
-    GA_ROOT, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    EnumThreadWindows, GetAncestor, GetCursorPos, GetWindowLongW, GetWindowRect, SetWindowLongW,
+    SetWindowPos, WindowFromPoint, GA_ROOT, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP,
+    WS_THICKFRAME,
 };
 
 unsafe extern "system" fn strip_widget_border_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
@@ -62,10 +66,16 @@ unsafe extern "system" fn strip_widget_border_cb(hwnd: HWND, _lparam: LPARAM) ->
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
         // Match only the small floating widget window (not the 440x720 main window)
-        if w > 0 && w <= 160 && h > 0 && h <= 180 {
+        if w > 0 && w <= 220 && h > 0 && h <= 240 {
             let color_none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE
             let corner_none: u32 = 1; // DWMWCP_DONOTROUND
             unsafe {
+                // Remove any Win32 border/caption/thickframe that draws the 1px white top line
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                let clean_style =
+                    (style & !(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME)) | WS_POPUP;
+                SetWindowLongW(hwnd, GWL_STYLE, clean_style as i32);
+
                 DwmSetWindowAttribute(
                     hwnd,
                     34, // DWMWA_BORDER_COLOR
@@ -87,6 +97,20 @@ unsafe extern "system" fn strip_widget_border_cb(hwnd: HWND, _lparam: LPARAM) ->
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
+
+                // Clip window to exact 22px rounded rectangle (scaled by DPI) so no square corners show
+                let mut r2 = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                if GetWindowRect(hwnd, &mut r2) != 0 {
+                    let rw = r2.right - r2.left;
+                    let rh = r2.bottom - r2.top;
+                    let dpi = GetDpiForWindow(hwnd);
+                    let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+                    let diam = (44.0 * scale).round() as i32; // 2 * 22px corner radius
+                    let rgn = CreateRoundRectRgn(0, 0, rw + 1, rh + 1, diam, diam);
+                    if !rgn.is_null() {
+                        SetWindowRgn(hwnd, rgn, 1);
+                    }
+                }
             }
         }
     }
