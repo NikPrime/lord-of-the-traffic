@@ -48,11 +48,57 @@ impl SharedState {
     }
 }
 
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetCursorPos, GetWindowRect, SetWindowPos, WindowFromPoint, GA_ROOT,
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE,
+    EnumThreadWindows, GetAncestor, GetCursorPos, GetWindowRect, SetWindowPos, WindowFromPoint,
+    GA_ROOT, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
+
+unsafe extern "system" fn strip_widget_border_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        // Match only the small floating widget window (not the 440x720 main window)
+        if w > 0 && w <= 160 && h > 0 && h <= 180 {
+            let color_none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE
+            let corner_none: u32 = 1; // DWMWCP_DONOTROUND
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    34, // DWMWA_BORDER_COLOR
+                    &color_none as *const u32 as *const _,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                DwmSetWindowAttribute(
+                    hwnd,
+                    33, // DWMWA_WINDOW_CORNER_PREFERENCE
+                    &corner_none as *const u32 as *const _,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+    1
+}
+
+fn strip_widget_dwm_border() {
+    unsafe {
+        let tid = GetCurrentThreadId();
+        EnumThreadWindows(tid, Some(strip_widget_border_cb), 0);
+    }
+}
 
 struct DragState {
     active: bool,
@@ -222,7 +268,6 @@ impl Render for FloatingWidgetView {
 
         div()
             .size_full()
-            .p(px(4.0))
             .flex()
             .items_center()
             .justify_center()
@@ -230,8 +275,7 @@ impl Render for FloatingWidgetView {
                 div()
                     .id("widget-card")
                     .relative()
-                    .w(px(88.0))
-                    .h(px(102.0))
+                    .size_full()
                     .rounded(px(22.0))
                     .bg(rgba(0x0f1118eb))
                     .border_1()
@@ -371,24 +415,27 @@ fn open_floating_widget(
 
     let bounds = Bounds {
         origin,
-        size: size(px(96.0), px(110.0)),
+        size: size(px(88.0), px(102.0)),
     };
 
     shared.widget_visible.store(true, Ordering::Relaxed);
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: None,
-            window_background: WindowBackgroundAppearance::Transparent,
-            kind: WindowKind::PopUp,
-            is_resizable: false,
-            is_minimizable: false,
-            focus: false,
-            ..Default::default()
-        },
-        |_, cx| cx.new(|_| FloatingWidgetView::new(shared)),
-    )
-    .ok()
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                window_background: WindowBackgroundAppearance::Transparent,
+                kind: WindowKind::PopUp,
+                is_resizable: false,
+                is_minimizable: false,
+                focus: false,
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| FloatingWidgetView::new(shared)),
+        )
+        .ok();
+    strip_widget_dwm_border();
+    handle
 }
 
 struct LordOfTheTrafficApp {
