@@ -14,10 +14,10 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON, ICONINFO,
-    ICON_BIG, ICON_SMALL, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_RBUTTONUP, WM_SETICON, WNDCLASSW,
+    SendMessageW, SetClassLongPtrW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
+    GCLP_HICON, GCLP_HICONSM, HICON, ICONINFO, ICON_BIG, ICON_SMALL, MF_SEPARATOR, MF_STRING, MSG,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETICON, WNDCLASSW,
 };
 
 const WM_TRAYICON: u32 = WM_APP + 1;
@@ -63,22 +63,22 @@ fn create_ring_icon(glowing: bool) -> HICON {
                 let mut grn = 17.0f32;
                 let mut blu = 24.0f32;
 
-                // Soft inner glow when connected
-                if glowing && r < 14.0 {
-                    let g = (1.0 - (r - 10.2).abs() / 5.5).clamp(0.0, 1.0);
-                    red += g * 120.0;
-                    grn += g * 88.0;
-                    blu += g * 14.0;
+                // Soft golden halo when connected
+                if glowing && r < 14.5 {
+                    let g = (1.0 - (r - 9.8).abs() / 6.5).clamp(0.0, 1.0);
+                    red += g * 190.0;
+                    grn += g * 135.0;
+                    blu += g * 15.0;
                 }
 
-                // Ring band (r in 7.8..12.6)
-                let ring_dist = (r - 10.2).abs();
-                if ring_dist < 2.6 {
-                    let t = (1.0 - (ring_dist - 1.4).max(0.0) / 1.2).clamp(0.0, 1.0);
+                // Ring band (r in 7.2..12.8)
+                let ring_dist = (r - 10.0).abs();
+                if ring_dist < 2.9 {
+                    let t = (1.0 - (ring_dist - 1.6).max(0.0) / 1.3).clamp(0.0, 1.0);
                     let (rr, rg, rb) = if glowing {
-                        (251.0, 198.0, 52.0) // bright luminous gold
+                        (255.0, 215.0, 48.0) // vivid luminous gold
                     } else {
-                        (135.0, 108.0, 48.0) // dimmed muted gold
+                        (96.0, 82.0, 46.0) // clearly dimmed gold when OFF
                     };
                     red = red * (1.0 - t) + rr * t;
                     grn = grn * (1.0 - t) + rg * t;
@@ -163,6 +163,8 @@ pub fn update_status_icons(main_hwnd: HWND, connected: bool) {
 
     unsafe {
         if !main_hwnd.is_null() {
+            SetClassLongPtrW(main_hwnd, GCLP_HICON, hicon as isize);
+            SetClassLongPtrW(main_hwnd, GCLP_HICONSM, hicon as isize);
             SendMessageW(main_hwnd, WM_SETICON, ICON_BIG as WPARAM, hicon as LPARAM);
             SendMessageW(main_hwnd, WM_SETICON, ICON_SMALL as WPARAM, hicon as LPARAM);
         }

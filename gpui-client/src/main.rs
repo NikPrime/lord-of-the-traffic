@@ -512,6 +512,7 @@ impl FloatingWidgetView {
             return;
         }
         let shared = self.shared.clone();
+        let shared_ui = self.shared.clone();
         let disconnect = shared.is_connected();
         let mode = shared.mode();
         cx.refresh_windows();
@@ -544,7 +545,14 @@ impl FloatingWidgetView {
                 })
                 .await;
 
-            let _ = cx.update(|cx| cx.refresh_windows());
+            let _ = cx.update(|cx| {
+                capture_main_hwnd();
+                update_status_icons(
+                    MAIN_HWND.load(Ordering::Relaxed) as HWND,
+                    shared_ui.is_connected(),
+                );
+                cx.refresh_windows();
+            });
         })
         .detach();
     }
@@ -872,6 +880,13 @@ impl LordOfTheTrafficApp {
 
                     if state_changed || traffic_changed || testing_changed || maybe_snap.is_some() {
                         let ok = this.update(cx, |app, cx| {
+                            if state_changed {
+                                capture_main_hwnd();
+                                update_status_icons(
+                                    MAIN_HWND.load(Ordering::Relaxed) as HWND,
+                                    app.shared.is_connected(),
+                                );
+                            }
                             let mut snap_changed = false;
                             if let Some(snap) = maybe_snap {
                                 if !snap.group_name.is_empty()
@@ -940,6 +955,7 @@ impl LordOfTheTrafficApp {
         cx.refresh_windows();
 
         let shared = self.shared.clone();
+        let shared_ui = self.shared.clone();
         let disconnect = shared.is_connected();
         let mode = shared.mode();
         let auto_best = self.auto_best;
@@ -996,6 +1012,11 @@ impl LordOfTheTrafficApp {
                 if let Some(name) = picked {
                     app.current_server = name;
                 }
+                capture_main_hwnd();
+                update_status_icons(
+                    MAIN_HWND.load(Ordering::Relaxed) as HWND,
+                    app.shared.is_connected(),
+                );
                 cx.refresh_windows();
             });
         })
@@ -1006,6 +1027,7 @@ impl LordOfTheTrafficApp {
         self.shared.set_mode_pref(mode);
         if self.shared.is_connected() {
             let shared = self.shared.clone();
+            let shared_ui = self.shared.clone();
             cx.spawn(async move |_this, cx| {
                 cx.background_executor()
                     .spawn(async move {
@@ -1023,7 +1045,14 @@ impl LordOfTheTrafficApp {
                         shared.proxy_on.store(is_proxy_enabled(), Ordering::Relaxed);
                     })
                     .await;
-                let _ = cx.update(|cx| cx.refresh_windows());
+                let _ = cx.update(|cx| {
+                capture_main_hwnd();
+                update_status_icons(
+                    MAIN_HWND.load(Ordering::Relaxed) as HWND,
+                    shared_ui.is_connected(),
+                );
+                cx.refresh_windows();
+            });
             })
             .detach();
         }
