@@ -5,10 +5,9 @@ mod tray;
 
 use gpui::{
     div, img, percentage, point, prelude::*, px, rgb, rgba, size, svg, Animation, AnimationExt,
-    AnyElement, App, Application, AssetSource, Bounds, BoxShadow, Context, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, Render, Result as GpuiResult, SharedString,
-    Transformation, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions,
+    AnyElement, App, Application, AssetSource, Bounds, Context, FocusHandle, FontWeight,
+    KeyDownEvent, MouseButton, Render, Result as GpuiResult, SharedString, Transformation, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use std::borrow::Cow;
 
@@ -79,16 +78,16 @@ fn extract_flag(raw: &str) -> (Option<String>, String) {
     (iso, out.trim().to_string())
 }
 
-/// Renders a crisp 20x20 circular GPU-drawn country flag for common VPN countries, or a clean ISO badge fallback.
+/// Renders a crisp 22x15 GPU-drawn country flag for common VPN countries, or a clean ISO badge fallback.
 fn render_flag(iso: &str) -> AnyElement {
     let frame = || {
         div()
-            .w(px(20.0))
-            .h(px(20.0))
-            .rounded_full()
+            .w(px(22.0))
+            .h(px(15.0))
+            .rounded(px(3.0))
             .overflow_hidden()
             .border_1()
-            .border_color(rgba(0xffffff22))
+            .border_color(rgba(0xffffff24))
             .flex_shrink_0()
     };
 
