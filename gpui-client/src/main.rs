@@ -741,7 +741,6 @@ struct LordOfTheTrafficApp {
     search_focus: FocusHandle,
     shared: Arc<SharedState>,
     widget_handle: Option<WindowHandle<FloatingWidgetView>>,
-    sort_by_ping: bool,
     auto_best: bool,
 }
 
@@ -884,7 +883,6 @@ impl LordOfTheTrafficApp {
             search_focus,
             shared,
             widget_handle,
-            sort_by_ping: initial_settings.sort_by_ping,
             auto_best: initial_settings.auto_best,
         }
     }
@@ -1206,9 +1204,17 @@ impl LordOfTheTrafficApp {
                 (s.clone(), d)
             })
             .collect();
-        if self.sort_by_ping {
-            list.sort_by_key(|(_, d)| if *d > 0 { *d } else { 999_999 });
-        }
+        list.sort_by_key(|(s, d)| {
+            let is_current = if s.name == self.current_server { 0u8 } else { 1u8 };
+            let rank = if *d > 0 && *d < 100_000 {
+                (0u8, *d)
+            } else if *d < 0 {
+                (1u8, 0)
+            } else {
+                (2u8, 0)
+            };
+            (is_current, rank)
+        });
         list
     }
 }
@@ -1858,44 +1864,6 @@ impl Render for LordOfTheTrafficApp {
                         cx.listener(|app, _, _, cx| app.test_all_delays(cx)),
                     )
                     .child(if testing_all { "Пинг..." } else { "Пинг" }),
-            )
-            .child(
-                div()
-                    .id("sort-ping")
-                    .h(px(34.0))
-                    .px(px(10.0))
-                    .rounded(px(10.0))
-                    .bg(if self.sort_by_ping {
-                        rgba(0x10b98124)
-                    } else {
-                        card_bg
-                    })
-                    .border_1()
-                    .border_color(if self.sort_by_ping {
-                        emerald
-                    } else {
-                        card_border
-                    })
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if self.sort_by_ping {
-                        emerald
-                    } else {
-                        text_secondary
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|app, _, _, cx| {
-                            app.sort_by_ping = !app.sort_by_ping;
-                            let sp = app.sort_by_ping;
-                            app.shared.persist_settings(|s| s.sort_by_ping = sp);
-                            cx.notify();
-                        }),
-                    )
-                    .child("↕"),
             );
 
         // Scrollable Server List
