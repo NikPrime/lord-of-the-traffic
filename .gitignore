@@ -1,0 +1,17 @@
+# Binaries & build artifacts (published via GitHub Releases)
+*.exe
+*.dll
+*.zip
+*.bak
+*.log
+*.db
+
+# User profiles, keys, and runtime configs (NEVER commit)
+clash-verge.yaml
+clash-verge-check.yaml
+profiles.yaml
+verge.yaml
+config-backup/
+backup_*/
+profiles/
+logs/

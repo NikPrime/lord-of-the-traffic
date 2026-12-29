@@ -1,0 +1,52 @@
+# Optimized DNS Config for TUN mode (fake-ip + DoH/DoT)
+
+dns:
+  enable: true
+  ipv6: false
+  listen: 127.0.0.1:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter-mode: blacklist
+  prefer-h3: false
+  respect-rules: false
+  use-hosts: false
+  use-system-hosts: true
+  fake-ip-filter:
+  - '*.lan'
+  - '*.local'
+  - '*.arpa'
+  - time.*.com
+  - time.*.gov
+  - time.*.apple.com
+  - ntp.*.com
+  - '+.ntp.org'
+  - '+.msftncsi.com'
+  - '+.msftconnecttest.com'
+  - 'stun.*.*'
+  - 'stun.*.*.*'
+  - '+.stun.*.*'
+  - '+.stun.*.*.*'
+  - '+.stun.*.*.*.*'
+  - 'WORKGROUP'
+  default-nameserver:
+  - 1.1.1.1
+  - 8.8.8.8
+  - 77.88.8.8
+  proxy-server-nameserver:
+  - https://dns.google/dns-query
+  - https://1.1.1.1/dns-query
+  - 77.88.8.8
+  - 1.1.1.1
+  direct-nameserver:
+  - 77.88.8.8
+  - 1.1.1.1
+  nameserver:
+  - https://1.1.1.1/dns-query
+  - https://dns.google/dns-query
+  - tls://1.1.1.1:853
+  - tls://8.8.8.8:853
+  - 77.88.8.8
+  fallback: []
+  nameserver-policy: {}
+  direct-nameserver-follow-policy: false
+hosts: {}
