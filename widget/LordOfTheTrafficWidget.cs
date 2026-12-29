@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -137,6 +138,8 @@ namespace LordOfTheTrafficWidget
                         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
                         timer.Tick += (s, e) => RefreshStateAsync();
                         timer.Start();
+
+                        StartPipeBridge();
 
                         _window.Show();
                         _window.Activate();
@@ -705,6 +708,74 @@ namespace LordOfTheTrafficWidget
             }
 
             Task.Delay(350).ContinueWith(_ => RefreshStateAsync());
+        }
+
+        private static void StartPipeBridge()
+        {
+            var t = new Thread(() =>
+            {
+                while (true)
+                {
+                    try
+                    {
+                        string prodPipe = null;
+                        foreach (var p in Directory.GetFiles(@"\\.\pipe\"))
+                        {
+                            var name = System.IO.Path.GetFileName(p);
+                            if (name.StartsWith("verge-mihomo-production-", StringComparison.OrdinalIgnoreCase))
+                            {
+                                prodPipe = name;
+                                break;
+                            }
+                        }
+                        if (prodPipe == null)
+                        {
+                            Thread.Sleep(2000);
+                            continue;
+                        }
+
+                        var hash = prodPipe.Substring("verge-mihomo-production-".Length);
+                        var sidecarPipe = "verge-mihomo-sidecar-release-" + hash;
+
+                        // Wait for client on sidecar pipe and proxy to production pipe
+                        var server = new NamedPipeServerStream(
+                            sidecarPipe,
+                            PipeDirection.InOut,
+                            NamedPipeServerStream.MaxAllowedServerInstances,
+                            PipeTransmissionMode.Byte,
+                            PipeOptions.Asynchronous
+                        );
+                        server.WaitForConnection();
+                        var targetProd = prodPipe;
+                        ThreadPool.QueueUserWorkItem(_ => ProxyPipeConnection(server, targetProd));
+                    }
+                    catch
+                    {
+                        Thread.Sleep(1500);
+                    }
+                }
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        private static void ProxyPipeConnection(NamedPipeServerStream server, string prodPipeName)
+        {
+            NamedPipeClientStream client = null;
+            try
+            {
+                client = new NamedPipeClientStream(".", prodPipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                client.Connect(1500);
+
+                var t1 = server.CopyToAsync(client);
+                var t2 = client.CopyToAsync(server);
+                Task.WhenAny(t1, t2).GetAwaiter().GetResult();
+            }
+            catch { }
+            finally
+            {
+                try { server.Dispose(); } catch { }
+                try { if (client != null) client.Dispose(); } catch { }
+            }
         }
 
         private static void RefreshStateAsync()
