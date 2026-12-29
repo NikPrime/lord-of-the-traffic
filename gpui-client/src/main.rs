@@ -5,8 +5,8 @@ mod tray;
 
 use gpui::{
     div, point, prelude::*, px, rgb, rgba, size, App, Application, Bounds, BoxShadow, Context,
-    FocusHandle, FontWeight, KeyDownEvent, MouseButton, Render, SharedString, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    FocusHandle, FontFallbacks, FontWeight, KeyDownEvent, MouseButton, Render, SharedString,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use mihomo::{
     activate_profile, fetch_proxies, format_speed, import_profile_from_file,
@@ -1826,7 +1826,7 @@ impl Render for LordOfTheTrafficApp {
             list_el = list_el.child(row);
         }
 
-        div()
+        let mut root = div()
             .flex()
             .flex_col()
             .size_full()
@@ -1834,12 +1834,23 @@ impl Render for LordOfTheTrafficApp {
             .child(header)
             .child(hero)
             .child(toolbar)
-            .child(list_el)
+            .child(list_el);
+        root.style()
+            .text
+            .get_or_insert_with(Default::default)
+            .font_fallbacks = Some(FontFallbacks::from_fonts(vec![
+            "Twemoji COLRv0".to_string(),
+        ]));
+        root
     }
 }
 
 fn main() {
     Application::new().run(|cx: &mut App| {
+        let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+            include_bytes!("../assets/Twemoji.Mozilla.ttf"),
+        )]);
+
         let settings = load_settings();
         let traffic = TrafficStats::new();
         spawn_traffic_stream(traffic.clone());
