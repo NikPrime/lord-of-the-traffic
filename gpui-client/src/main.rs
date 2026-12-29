@@ -4,10 +4,202 @@ mod mihomo;
 mod tray;
 
 use gpui::{
-    div, point, prelude::*, px, rgb, rgba, size, App, Application, Bounds, BoxShadow, Context,
-    FocusHandle, FontFallbacks, FontWeight, KeyDownEvent, MouseButton, Render, SharedString,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    div, point, prelude::*, px, rgb, rgba, size, AnyElement, App, Application, Bounds, BoxShadow,
+    Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Render, SharedString, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
+
+/// Extracts a 2-letter ISO country code from Unicode Regional Indicator flag pairs (e.g. 🇳🇱 -> "NL")
+/// and returns (Some("NL"), cleaned_name) so Windows doesn't render broken/empty flag glyphs.
+fn extract_flag(raw: &str) -> (Option<String>, String) {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut iso: Option<String> = None;
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+            && i + 1 < chars.len()
+            && ('\u{1F1E6}'..='\u{1F1FF}').contains(&chars[i + 1])
+        {
+            if iso.is_none() {
+                let a = (b'A' + (c as u32 - 0x1F1E6) as u8) as char;
+                let b = (b'A' + (chars[i + 1] as u32 - 0x1F1E6) as u8) as char;
+                iso = Some(format!("{a}{b}"));
+            }
+            i += 2;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    (iso, out.trim().to_string())
+}
+
+/// Renders a crisp 20x14 GPU-drawn country flag for common VPN countries, or a clean ISO badge fallback.
+fn render_flag(iso: &str) -> AnyElement {
+    let frame = || {
+        div()
+            .w(px(20.0))
+            .h(px(14.0))
+            .rounded(px(3.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgba(0xffffff28))
+            .flex_shrink_0()
+    };
+
+    match iso {
+        // 🇳🇱 Netherlands (Red / White / Blue horizontal)
+        "NL" => frame()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().bg(rgb(0xae1c28)))
+            .child(div().flex_1().bg(rgb(0xffffff)))
+            .child(div().flex_1().bg(rgb(0x21468b)))
+            .into_any_element(),
+        // 🇱🇻 Latvia (Maroon / thin White / Maroon)
+        "LV" => frame()
+            .flex()
+            .flex_col()
+            .child(div().h(px(5.0)).bg(rgb(0x9e3039)))
+            .child(div().h(px(2.0)).bg(rgb(0xffffff)))
+            .child(div().flex_1().bg(rgb(0x9e3039)))
+            .into_any_element(),
+        // 🇪🇸 Spain (Red / Yellow / Red)
+        "ES" => frame()
+            .flex()
+            .flex_col()
+            .child(div().h(px(3.0)).bg(rgb(0xaa151b)))
+            .child(div().flex_1().bg(rgb(0xf1bf00)))
+            .child(div().h(px(3.0)).bg(rgb(0xaa151b)))
+            .into_any_element(),
+        // 🇩🇪 Germany (Black / Red / Gold)
+        "DE" => frame()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().bg(rgb(0x111111)))
+            .child(div().flex_1().bg(rgb(0xdd0000)))
+            .child(div().flex_1().bg(rgb(0xffce00)))
+            .into_any_element(),
+        // 🇫🇷 France (Blue / White / Red vertical)
+        "FR" => frame()
+            .flex()
+            .flex_row()
+            .child(div().flex_1().bg(rgb(0x0055a4)))
+            .child(div().flex_1().bg(rgb(0xffffff)))
+            .child(div().flex_1().bg(rgb(0xef4135)))
+            .into_any_element(),
+        // 🇮🇹 Italy (Green / White / Red vertical)
+        "IT" => frame()
+            .flex()
+            .flex_row()
+            .child(div().flex_1().bg(rgb(0x009246)))
+            .child(div().flex_1().bg(rgb(0xffffff)))
+            .child(div().flex_1().bg(rgb(0xce2b37)))
+            .into_any_element(),
+        // 🇵🇱 Poland (White / Red)
+        "PL" => frame()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().bg(rgb(0xffffff)))
+            .child(div().flex_1().bg(rgb(0xdc143c)))
+            .into_any_element(),
+        // 🇸🇬 Singapore (Red / White)
+        "SG" => frame()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().bg(rgb(0xef3340)))
+            .child(div().flex_1().bg(rgb(0xffffff)))
+            .into_any_element(),
+        // 🇹🇷 Turkey (Red with white crescent dot)
+        "TR" => frame()
+            .bg(rgb(0xe30a17))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(9.0))
+            .text_color(rgb(0xffffff))
+            .font_weight(FontWeight::BOLD)
+            .child("☾")
+            .into_any_element(),
+        // 🇰🇿 Kazakhstan (Sky blue with gold center)
+        "KZ" => frame()
+            .bg(rgb(0x00afca))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(rgb(0xfec50c)))
+            .into_any_element(),
+        // 🇫🇮 Finland (White with blue cross)
+        "FI" => frame()
+            .relative()
+            .bg(rgb(0xffffff))
+            .child(div().absolute().left(px(5.0)).top(px(0.0)).w(px(3.0)).h_full().bg(rgb(0x003580)))
+            .child(div().absolute().left(px(0.0)).top(px(5.0)).w_full().h(px(3.0)).bg(rgb(0x003580)))
+            .into_any_element(),
+        // 🇸🇪 Sweden (Blue with yellow cross)
+        "SE" => frame()
+            .relative()
+            .bg(rgb(0x006aa7))
+            .child(div().absolute().left(px(5.0)).top(px(0.0)).w(px(3.0)).h_full().bg(rgb(0xfecc00)))
+            .child(div().absolute().left(px(0.0)).top(px(5.0)).w_full().h(px(3.0)).bg(rgb(0xfecc00)))
+            .into_any_element(),
+        // 🇺🇦 Ukraine (Blue / Yellow)
+        "UA" => frame()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().bg(rgb(0x005bbb)))
+            .child(div().flex_1().bg(rgb(0xffd500)))
+            .into_any_element(),
+        // 🇷🇺 Russia (White / Blue / Red)
+        "RU" => frame()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().bg(rgb(0xffffff)))
+            .child(div().flex_1().bg(rgb(0x0039a6)))
+            .child(div().flex_1().bg(rgb(0xd52b1e)))
+            .into_any_element(),
+        // 🇯🇵 Japan (White with red circle)
+        "JP" => frame()
+            .bg(rgb(0xffffff))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(0xbc002d)))
+            .into_any_element(),
+        // 🇺🇸 USA (Red/white stripes + blue canton)
+        "US" => frame()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().bg(rgb(0xb22234)))
+            .child(div().flex_1().bg(rgb(0xffffff)))
+            .child(div().flex_1().bg(rgb(0xb22234)))
+            .child(div().flex_1().bg(rgb(0xffffff)))
+            .child(div().flex_1().bg(rgb(0xb22234)))
+            .child(div().absolute().left(px(0.0)).top(px(0.0)).w(px(9.0)).h(px(7.0)).bg(rgb(0x3c3b6e)))
+            .into_any_element(),
+        // 🇬🇧 UK (Blue with red cross)
+        "GB" => frame()
+            .relative()
+            .bg(rgb(0x012169))
+            .child(div().absolute().left(px(8.0)).top(px(0.0)).w(px(3.0)).h_full().bg(rgb(0xc8102e)))
+            .child(div().absolute().left(px(0.0)).top(px(5.0)).w_full().h(px(3.0)).bg(rgb(0xc8102e)))
+            .into_any_element(),
+        // Fallback: crisp colored ISO code badge
+        other => frame()
+            .bg(rgba(0x6366f144))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(8.5))
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(0xe2e8f0))
+            .child(SharedString::from(other.to_string()))
+            .into_any_element(),
+    }
+}
 use mihomo::{
     activate_profile, fetch_proxies, format_speed, import_profile_from_file,
     import_profile_from_url, is_proxy_enabled, is_tun_enabled, list_profiles, load_settings,
@@ -1427,18 +1619,26 @@ impl Render for LordOfTheTrafficApp {
                             .child(status_label),
                     ),
             )
-            .child(
+            .child({
+                let (cur_flag, cur_clean) = extract_flag(&self.current_server);
                 div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if connected { emerald } else { text_secondary })
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
                     .mb(px(4.0))
-                    .child(SharedString::from(if self.current_server.is_empty() {
-                        "Выберите сервер ниже".to_string()
-                    } else {
-                        self.current_server.clone()
-                    })),
-            )
+                    .when_some(cur_flag, |el, iso| el.child(render_flag(&iso)))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if connected { emerald } else { text_secondary })
+                            .child(SharedString::from(if cur_clean.is_empty() {
+                                "Выберите сервер ниже".to_string()
+                            } else {
+                                cur_clean
+                            })),
+                    )
+            })
             .child(
                 div()
                     .h(px(20.0))
@@ -1713,6 +1913,7 @@ impl Render for LordOfTheTrafficApp {
             let is_selected = srv.name == self.current_server;
             let name_for_select = srv.name.clone();
             let name_for_ping = srv.name.clone();
+            let (srv_flag, srv_clean_name) = extract_flag(&srv.name);
 
             let (delay_text, delay_color) = if delay == -2 {
                 ("...".to_string(), text_secondary)
@@ -1775,6 +1976,7 @@ impl Render for LordOfTheTrafficApp {
                                     rgba(0x0f172a33)
                                 }),
                         )
+                        .when_some(srv_flag, |el, iso| el.child(render_flag(&iso)))
                         .child(
                             div()
                                 .flex()
@@ -1789,7 +1991,7 @@ impl Render for LordOfTheTrafficApp {
                                             FontWeight::MEDIUM
                                         })
                                         .text_color(if is_selected { emerald } else { text_primary })
-                                        .child(SharedString::from(srv.name)),
+                                        .child(SharedString::from(srv_clean_name)),
                                 )
                                 .child(
                                     div()
@@ -1826,7 +2028,7 @@ impl Render for LordOfTheTrafficApp {
             list_el = list_el.child(row);
         }
 
-        let mut root = div()
+        div()
             .flex()
             .flex_col()
             .size_full()
@@ -1834,23 +2036,12 @@ impl Render for LordOfTheTrafficApp {
             .child(header)
             .child(hero)
             .child(toolbar)
-            .child(list_el);
-        root.style()
-            .text
-            .get_or_insert_with(Default::default)
-            .font_fallbacks = Some(FontFallbacks::from_fonts(vec![
-            "Twemoji COLRv0".to_string(),
-        ]));
-        root
+            .child(list_el)
     }
 }
 
 fn main() {
     Application::new().run(|cx: &mut App| {
-        let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
-            include_bytes!("../assets/Twemoji.Mozilla.ttf"),
-        )]);
-
         let settings = load_settings();
         let traffic = TrafficStats::new();
         spawn_traffic_stream(traffic.clone());
