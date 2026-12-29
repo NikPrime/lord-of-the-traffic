@@ -18,6 +18,8 @@ const RING_ON_PNG: &[u8] = include_bytes!("../assets/ring_on.png");
 const RING_OFF_PNG: &[u8] = include_bytes!("../assets/ring_off.png");
 const RING_LIGHT_ON_PNG: &[u8] = include_bytes!("../assets/ring_light_on.png");
 const RING_LIGHT_OFF_PNG: &[u8] = include_bytes!("../assets/ring_light_off.png");
+const RING_WIDGET_ON_PNG: &[u8] = include_bytes!("../assets/ring_widget_on.png");
+const RING_WIDGET_OFF_PNG: &[u8] = include_bytes!("../assets/ring_widget_off.png");
 
 struct EmbeddedAssets;
 
@@ -30,6 +32,8 @@ impl AssetSource for EmbeddedAssets {
             "icons/ring_off.png" => Ok(Some(Cow::Borrowed(RING_OFF_PNG))),
             "icons/ring_light_on.png" => Ok(Some(Cow::Borrowed(RING_LIGHT_ON_PNG))),
             "icons/ring_light_off.png" => Ok(Some(Cow::Borrowed(RING_LIGHT_OFF_PNG))),
+            "icons/ring_widget_on.png" => Ok(Some(Cow::Borrowed(RING_WIDGET_ON_PNG))),
+            "icons/ring_widget_off.png" => Ok(Some(Cow::Borrowed(RING_WIDGET_OFF_PNG))),
             _ => Ok(None),
         }
     }
@@ -42,6 +46,8 @@ impl AssetSource for EmbeddedAssets {
             "icons/ring_off.png".into(),
             "icons/ring_light_on.png".into(),
             "icons/ring_light_off.png".into(),
+            "icons/ring_widget_on.png".into(),
+            "icons/ring_widget_off.png".into(),
         ])
     }
 }
@@ -642,7 +648,7 @@ impl Render for FloatingWidgetView {
         let on_overlay = div()
             .absolute()
             .inset_0()
-            .child(img("icons/ring_on.png").w(px(74.0)).h(px(74.0)));
+            .child(img("icons/ring_widget_on.png").w(px(68.0)).h(px(68.0)));
         let on_layer: AnyElement = if anim_id == 0 {
             on_overlay
                 .opacity(if visual_on { 1.0 } else { 0.0 })
@@ -679,9 +685,9 @@ impl Render for FloatingWidgetView {
                     .bg(rgb(0x0b0b0e))
                     .border_1()
                     .border_color(if visual_on {
-                        rgba(0xf5c84c33)
+                        rgba(0xf5c84c26)
                     } else {
-                        rgba(0xffffff14)
+                        rgba(0xffffff12)
                     })
                     .flex()
                     .flex_col()
@@ -734,9 +740,9 @@ impl Render for FloatingWidgetView {
                         div()
                             .id("widget-power")
                             .relative()
-                            .mt(px(4.0))
-                            .w(px(74.0))
-                            .h(px(74.0))
+                            .mt(px(7.0))
+                            .w(px(68.0))
+                            .h(px(68.0))
                             .rounded_full()
                             .flex()
                             .items_center()
@@ -749,7 +755,7 @@ impl Render for FloatingWidgetView {
                                     view.begin_drag(true);
                                 }),
                             )
-                            .child(img("icons/ring_off.png").w(px(74.0)).h(px(74.0)))
+                            .child(img("icons/ring_widget_off.png").w(px(68.0)).h(px(68.0)))
                             .child(on_layer),
                     )
                     .child(
