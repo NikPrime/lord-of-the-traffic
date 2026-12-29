@@ -8,11 +8,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Networking::WinInet::{
-    InternetSetOptionW, INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED,
+    InternetSetOptionW, INTERNET_OPTION_PER_CONNECTION_OPTION, INTERNET_OPTION_REFRESH,
+    INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_PER_CONN_FLAGS, INTERNET_PER_CONN_OPTIONW,
+    INTERNET_PER_CONN_OPTIONW_0, INTERNET_PER_CONN_OPTION_LISTW, INTERNET_PER_CONN_PROXY_BYPASS,
+    INTERNET_PER_CONN_PROXY_SERVER, PROXY_TYPE_DIRECT, PROXY_TYPE_PROXY,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ,
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
 };
 
 const API_BASE: &str = "http://127.0.0.1:9097";
@@ -422,43 +424,67 @@ pub fn is_proxy_enabled() -> bool {
 
 pub fn set_proxy_enabled(enable: bool) {
     unsafe {
-        let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
-        let mut hkey: HKEY = std::ptr::null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey) == 0 {
-            let val_enable = to_wide("ProxyEnable");
-            let dword: u32 = if enable { 1 } else { 0 };
-            RegSetValueExW(
-                hkey,
-                val_enable.as_ptr(),
-                0,
-                REG_DWORD,
-                &dword as *const u32 as *const u8,
-                std::mem::size_of::<u32>() as u32,
+        // Use official WinINet INTERNET_OPTION_PER_CONNECTION_OPTION so Windows 11 updates
+        // BOTH the legacy registry keys AND Connections\DefaultConnectionSettings (used by Chrome/Edge/apps).
+        let mut srv = to_wide(PROXY_ADDR);
+        let mut bypass = to_wide(DEFAULT_BYPASS);
+
+        if enable {
+            let mut options = [
+                INTERNET_PER_CONN_OPTIONW {
+                    dwOption: INTERNET_PER_CONN_FLAGS,
+                    Value: INTERNET_PER_CONN_OPTIONW_0 {
+                        dwValue: PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY,
+                    },
+                },
+                INTERNET_PER_CONN_OPTIONW {
+                    dwOption: INTERNET_PER_CONN_PROXY_SERVER,
+                    Value: INTERNET_PER_CONN_OPTIONW_0 {
+                        pszValue: srv.as_mut_ptr(),
+                    },
+                },
+                INTERNET_PER_CONN_OPTIONW {
+                    dwOption: INTERNET_PER_CONN_PROXY_BYPASS,
+                    Value: INTERNET_PER_CONN_OPTIONW_0 {
+                        pszValue: bypass.as_mut_ptr(),
+                    },
+                },
+            ];
+            let mut list = INTERNET_PER_CONN_OPTION_LISTW {
+                dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+                pszConnection: std::ptr::null_mut(),
+                dwOptionCount: options.len() as u32,
+                dwOptionError: 0,
+                pOptions: options.as_mut_ptr(),
+            };
+            InternetSetOptionW(
+                std::ptr::null_mut(),
+                INTERNET_OPTION_PER_CONNECTION_OPTION,
+                &mut list as *mut _ as *mut _,
+                std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
             );
-            if enable {
-                let val_srv = to_wide("ProxyServer");
-                let srv = to_wide(PROXY_ADDR);
-                RegSetValueExW(
-                    hkey,
-                    val_srv.as_ptr(),
-                    0,
-                    REG_SZ,
-                    srv.as_ptr() as *const u8,
-                    (srv.len() * 2) as u32,
-                );
-                let val_ovr = to_wide("ProxyOverride");
-                let ovr = to_wide(DEFAULT_BYPASS);
-                RegSetValueExW(
-                    hkey,
-                    val_ovr.as_ptr(),
-                    0,
-                    REG_SZ,
-                    ovr.as_ptr() as *const u8,
-                    (ovr.len() * 2) as u32,
-                );
-            }
-            RegCloseKey(hkey);
+        } else {
+            let mut options = [INTERNET_PER_CONN_OPTIONW {
+                dwOption: INTERNET_PER_CONN_FLAGS,
+                Value: INTERNET_PER_CONN_OPTIONW_0 {
+                    dwValue: PROXY_TYPE_DIRECT,
+                },
+            }];
+            let mut list = INTERNET_PER_CONN_OPTION_LISTW {
+                dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+                pszConnection: std::ptr::null_mut(),
+                dwOptionCount: options.len() as u32,
+                dwOptionError: 0,
+                pOptions: options.as_mut_ptr(),
+            };
+            InternetSetOptionW(
+                std::ptr::null_mut(),
+                INTERNET_OPTION_PER_CONNECTION_OPTION,
+                &mut list as *mut _ as *mut _,
+                std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+            );
         }
+
         InternetSetOptionW(
             std::ptr::null_mut(),
             INTERNET_OPTION_SETTINGS_CHANGED,
