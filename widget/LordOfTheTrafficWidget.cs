@@ -77,36 +77,71 @@ namespace LordOfTheTrafficWidget
         private static Point _mouseDownPos;
         private static Point _windowStartPos;
 
+        private const string SingleInstanceMutexName = "LordOfTheTrafficDesktopWidgetSingleInstance";
+        private const string ShowWidgetEventName = "LordOfTheTrafficDesktopWidgetShowEvent";
+
         [STAThread]
         public static void Main()
         {
             try
             {
                 bool createdNew;
-                using (var mutex = new Mutex(true, "LordOfTheTrafficDesktopWidgetSingleInstance", out createdNew))
+                using (var mutex = new Mutex(true, SingleInstanceMutexName, out createdNew))
                 {
-                    if (!createdNew) return;
-
-                    var app = new Application();
-                    app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                    app.DispatcherUnhandledException += (s, e) =>
+                    if (!createdNew)
                     {
-                        try { File.WriteAllText(System.IO.Path.Combine(AppDir, "widget-error.log"), e.Exception.ToString()); } catch { }
-                        e.Handled = true;
-                    };
-                    app.Exit += (s, e) => DisposeTrayIcon();
+                        try
+                        {
+                            using (var showEvent = EventWaitHandle.OpenExisting(ShowWidgetEventName))
+                            {
+                                showEvent.Set();
+                            }
+                        }
+                        catch { }
+                        return;
+                    }
 
-                    _window = BuildWindow();
-                    SetupTrayIcon();
-                    ApplyVisualState(false, false);
-                    RefreshStateAsync();
+                    using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWidgetEventName))
+                    {
+                        var app = new Application();
+                        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                        app.DispatcherUnhandledException += (s, e) =>
+                        {
+                            try { File.WriteAllText(System.IO.Path.Combine(AppDir, "widget-error.log"), e.Exception.ToString()); } catch { }
+                            e.Handled = true;
+                        };
+                        app.Exit += (s, e) => DisposeTrayIcon();
 
-                    var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
-                    timer.Tick += (s, e) => RefreshStateAsync();
-                    timer.Start();
+                        _window = BuildWindow();
+                        SetupTrayIcon();
+                        ApplyVisualState(false, false);
+                        RefreshStateAsync();
 
-                    _window.Show();
-                    app.Run();
+                        var listener = new Thread(() =>
+                        {
+                            while (true)
+                            {
+                                try
+                                {
+                                    if (!showEvent.WaitOne()) break;
+                                    if (_window != null)
+                                    {
+                                        _window.Dispatcher.BeginInvoke(new Action(ShowWidget));
+                                    }
+                                }
+                                catch { break; }
+                            }
+                        }) { IsBackground = true };
+                        listener.Start();
+
+                        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
+                        timer.Tick += (s, e) => RefreshStateAsync();
+                        timer.Start();
+
+                        _window.Show();
+                        _window.Activate();
+                        app.Run();
+                    }
                 }
             }
             catch (Exception ex)
@@ -204,6 +239,21 @@ namespace LordOfTheTrafficWidget
                 _window.Activate();
                 if (_trayShowHideItem != null) _trayShowHideItem.Text = "РЎРєСЂС‹С‚СЊ РІРёРґР¶РµС‚";
             }
+        }
+
+        private static void ShowWidget()
+        {
+            if (_window == null) return;
+            var area = SystemParameters.WorkArea;
+            if (_window.Left < area.Left - 50 || _window.Left > area.Right - 20 || _window.Top < area.Top - 50 || _window.Top > area.Bottom - 20)
+            {
+                PlaceTopRight(_window);
+            }
+            _window.Show();
+            _window.WindowState = WindowState.Normal;
+            _window.Topmost = true;
+            _window.Activate();
+            if (_trayShowHideItem != null) _trayShowHideItem.Text = "РЎРєСЂС‹С‚СЊ РІРёРґР¶РµС‚";
         }
 
         private static void HideWidget()
@@ -365,7 +415,6 @@ namespace LordOfTheTrafficWidget
                 Margin = new Thickness(0, 4, 4, 0),
                 Opacity = 0,
                 Cursor = Cursors.Hand,
-                ToolTip = "РЎРєСЂС‹С‚СЊ РІ С‚СЂРµР№ (РІРµСЂРЅСѓС‚СЊ вЂ” РєР»РёРє РїРѕ РёРєРѕРЅРєРµ РІ С‚СЂРµРµ)",
                 Child = new TextBlock
                 {
                     Text = "вЂ”",
@@ -721,7 +770,6 @@ namespace LordOfTheTrafficWidget
                 _statusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
                 _statusText.Text = modeLabel;
                 _card.BorderBrush = new SolidColorBrush(Color.FromArgb(140, 16, 185, 129));
-                _card.ToolTip = "Lord of the traffic: Р’РљР› (" + modeDesc + ")\nР›РљРњ вЂ” РІС‹РєР»СЋС‡РёС‚СЊ | РџРљРњ вЂ” РјРµРЅСЋ";
                 if (_trayIcon != null) _trayIcon.Text = "Lord of the traffic: " + modeLabel;
             }
             else
@@ -744,7 +792,6 @@ namespace LordOfTheTrafficWidget
                 _statusText.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
                 _statusText.Text = "VPN OFF";
                 _card.BorderBrush = new SolidColorBrush(Color.FromArgb(90, 212, 175, 55));
-                _card.ToolTip = "Lord of the traffic: Р’Р«РљР›\nР›РљРњ вЂ” РІРєР»СЋС‡РёС‚СЊ | РџРљРњ вЂ” РјРµРЅСЋ";
                 if (_trayIcon != null) _trayIcon.Text = "Lord of the traffic: VPN OFF";
             }
         }
